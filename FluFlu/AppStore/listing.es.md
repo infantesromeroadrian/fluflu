@@ -6,17 +6,17 @@ FluFlu
 
 ## Subtítulo (máx. 30)
 
-Dicta y pega con ⌘V
+Dicta y pega con Comando-V
 
 ## Texto promocional (máx. 170)
 
-Dicta en tu Mac y pega el texto con ⌘V en un correo, un chat o un documento. Tu voz se reconoce en el equipo. La limpieza con Ollama es opcional.
+Dicta en tu Mac y pega el texto con Comando-V en un correo, un chat o un documento. Tu voz se reconoce en el equipo. La limpieza con Ollama es opcional.
 
 ## Descripción
 
 FluFlu convierte tu voz en texto desde la barra de menús. Funciona con el motor de voz de Apple en tu Mac, sin cuenta ni clave para dictar.
 
-Mantén pulsado ⌃⌥Espacio, espera a ver «Escuchando», habla y suelta el atajo al terminar. Cuando aparezca «Copiado al portapapeles», sitúa el cursor donde quieras escribir y pulsa ⌘V. La copia permanece en este Mac hasta que la sustituyas. Para dictar con las manos libres, toca el atajo una vez y vuelve a tocarlo al terminar.
+Mantén pulsado Control-Opción-Espacio, espera a ver «Escuchando», habla y suelta el atajo al terminar. Cuando aparezca «Copiado al portapapeles», sitúa el cursor donde quieras escribir y pulsa Comando-V. La copia permanece en este Mac hasta que la sustituyas. Para dictar con las manos libres, toca el atajo una vez y vuelve a tocarlo al terminar.
 
 Puedes cambiar el atajo, el micrófono y el idioma en Ajustes. FluFlu admite español, inglés, francés, alemán, italiano y portugués. El atajo elegido queda reservado mientras FluFlu está abierta.
 
