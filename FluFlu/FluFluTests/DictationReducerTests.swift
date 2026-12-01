@@ -2,12 +2,18 @@ import Testing
 @testable import FluFlu
 
 struct DictationReducerTests {
-    @Test func pressingFromIdleStartsRecording() {
-        #expect(DictationReducer.reduce(.idle, .keyPressed) == .recording(partial: ""))
+    @Test func pressingFromIdleStartsPreparation() {
+        #expect(DictationReducer.reduce(.idle, .keyPressed) == .preparing())
     }
 
-    @Test func pressingAfterFailureStartsRecording() {
-        #expect(DictationReducer.reduce(.failed(.transcription), .keyPressed) == .recording(partial: ""))
+    @Test func pressingAfterFailureStartsPreparation() {
+        #expect(DictationReducer.reduce(.failed(.transcription), .keyPressed) == .preparing())
+    }
+
+    @Test func lockingBeforeAudioBeginsPreservesHandsFreeMode() {
+        let locked = DictationReducer.reduce(.preparing(), .locked)
+        #expect(locked == .preparing(locked: true))
+        #expect(DictationReducer.reduce(locked, .captureStarted) == .recording(partial: "", locked: true))
     }
 
     @Test func cancelDiscardsRecording() {

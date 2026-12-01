@@ -10,7 +10,7 @@
 #
 # Variables: ASC_KEY_ID y ASC_ISSUER_ID (clave de API de App Store Connect, en el entorno o en scripts/asc.env;
 # el .p8 en ~/.appstoreconnect/private_keys/AuthKey_<ID>.p8, donde lo busca altool), BUILD_NUMBER (por defecto,
-# fecha y hora en tres enteros: siempre creciente) y SKIP_TESTS=1 para no pasar los tests.
+# fecha y hora en tres enteros), RELEASE_ROOT (salida fuera de iCloud) y SKIP_TESTS=1 para no pasar los tests.
 # -E: sin ella, el trap de ERR no salta dentro de funciones.
 set -Eeuo pipefail
 
@@ -21,6 +21,7 @@ PROFILE_NAME="FluFlu App Store"
 # Identificadores de la clave de API de App Store Connect: no son el secreto (el .p8 vive fuera del repo),
 # pero identifican la cuenta y este repositorio es público. Vienen del entorno o de scripts/asc.env, ignorado por git.
 ASC_ENV="$(cd "$(dirname "$0")" && pwd)/asc.env"
+# shellcheck source=/dev/null
 if [[ -f "$ASC_ENV" ]]; then source "$ASC_ENV"; fi
 ASC_KEY_ID="${ASC_KEY_ID:-}"
 ASC_ISSUER_ID="${ASC_ISSUER_ID:-}"
@@ -30,15 +31,18 @@ PRIVACY_URL="https://github.com/infantesromeroadrian/fluflu/blob/main/PRIVACY.md
 BUILD_NUMBER="${BUILD_NUMBER:-$(date -u +%Y).$((10#$(date -u +%m%d))).$((10#$(date -u +%H%M)))}"
 # VALIDATE: pasar la validación de App Store Connect (las comprobaciones de Apple sobre el binario).
 # UPLOAD: además, subir el build. --validate-only permite comprobar cada cambio sin gastar un build.
-case "${1:-}" in
-    "") VALIDATE=1; UPLOAD=1 ;;
-    --validate-only) VALIDATE=1; UPLOAD=0 ;;
-    --no-upload) VALIDATE=0; UPLOAD=0 ;;
+case "$#:${1:-}" in
+    0:) VALIDATE=1; UPLOAD=1 ;;
+    1:--validate-only) VALIDATE=1; UPLOAD=0 ;;
+    1:--no-upload) VALIDATE=0; UPLOAD=0 ;;
     *) echo "Uso: $0 [--validate-only | --no-upload]" >&2; exit 2 ;;
 esac
+[[ "$BUILD_NUMBER" =~ ^[0-9]+([.][0-9]+){0,2}$ ]] || { echo "BUILD_NUMBER debe ser numérico." >&2; exit 2; }
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD_DIR="$PROJECT_DIR/build/appstore-$BUILD_NUMBER"
+RELEASE_ROOT="${RELEASE_ROOT:-$HOME/Library/Caches/FluFlu/releases}"
+[[ "$RELEASE_ROOT" == /* ]] || { echo "RELEASE_ROOT debe ser una ruta absoluta fuera de iCloud." >&2; exit 2; }
+BUILD_DIR="$RELEASE_ROOT/appstore-$BUILD_NUMBER"
 ARCHIVE="$BUILD_DIR/FluFlu.xcarchive"
 EXPORT_DIR="$BUILD_DIR/export"
 LOG="$BUILD_DIR/release.log"
@@ -87,13 +91,14 @@ if [[ "${SKIP_TESTS:-0}" != "1" ]]; then
     # Identidad aislada para no redirigir el inicio de la app instalada al host de pruebas.
     xcodebuild test -project "$PROJECT_DIR/FluFlu.xcodeproj" -scheme "$SCHEME" \
         -destination 'platform=macOS,arch=arm64' -only-testing:FluFluTests \
-        -xcconfig "$PROJECT_DIR/AppStore.xcconfig" -derivedDataPath "$HOME/Library/Developer/Xcode/DerivedData/FluFlu-appstore-tests" \
+        -xcconfig "$PROJECT_DIR/AppStore.xcconfig" -derivedDataPath "$BUILD_DIR/DerivedData-tests" \
         PRODUCT_BUNDLE_IDENTIFIER=com.adrianinfantes.FluFlu.Validation.AppStore -quiet
 fi
 
 step "Archive (build $BUILD_NUMBER)"
 xcodebuild archive -project "$PROJECT_DIR/FluFlu.xcodeproj" -scheme "$SCHEME" -configuration Release \
     -destination 'generic/platform=macOS' -archivePath "$ARCHIVE" -xcconfig "$PROJECT_DIR/AppStore.xcconfig" \
+    -derivedDataPath "$BUILD_DIR/DerivedData" \
     CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
     CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_IDENTITY="$APP_IDENTITY" \
     PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" -quiet
@@ -106,6 +111,7 @@ cat > "$BUILD_DIR/ExportOptions.plist" <<PLIST
 <dict>
     <key>method</key><string>app-store-connect</string>
     <key>destination</key><string>export</string>
+    <key>manageAppVersionAndBuildNumber</key><false/>
     <key>teamID</key><string>$TEAM_ID</string>
     <key>signingStyle</key><string>manual</string>
     <key>signingCertificate</key><string>$APP_IDENTITY</string>
@@ -117,17 +123,21 @@ cat > "$BUILD_DIR/ExportOptions.plist" <<PLIST
 PLIST
 xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath "$EXPORT_DIR" \
     -exportOptionsPlist "$BUILD_DIR/ExportOptions.plist" -quiet
-PKG="$(ls "$EXPORT_DIR"/*.pkg)"
+packages=("$EXPORT_DIR"/*.pkg)
+[[ ${#packages[@]} == 1 && -f "${packages[0]}" ]] || fail "se esperaba un solo .pkg exportado"
+PKG="${packages[0]}"
 
 step "Comprobando el contenido del .pkg"
 # Se revisa la app que va dentro del .pkg exportado, que es la que se sube, no la del archive.
-PKG_DIR="$BUILD_DIR/pkg-expanded"
-rm -rf "$PKG_DIR"
+PKG_DIR="$(mktemp -d "$BUILD_DIR/pkg-stage.XXXXXX")/expanded"
 pkgutil --expand-full "$PKG" "$PKG_DIR" >/dev/null
 APP="$(find "$PKG_DIR" -maxdepth 4 -name FluFlu.app -type d)"
 [[ -n "$APP" ]] || fail "el .pkg no contiene FluFlu.app"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")" == "$BUNDLE_ID" ]] \
     || fail "el bundle ID no es $BUNDLE_ID"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")" == "$BUILD_NUMBER" ]] \
+    || fail "el número de build del paquete no coincide con BUILD_NUMBER"
+codesign --verify --deep --strict --verbose=2 "$APP"
 ENTITLEMENTS="$(codesign -d --entitlements - "$APP" 2>/dev/null)"
 for required in com.apple.security.app-sandbox com.apple.security.network.client com.apple.security.device.audio-input; do
     [[ "$ENTITLEMENTS" == *"$required"* ]] || fail "falta el entitlement $required"
@@ -139,13 +149,19 @@ PRIVACY_MANIFEST="$APP/Contents/Resources/PrivacyInfo.xcprivacy"
 plutil -lint "$PRIVACY_MANIFEST" >/dev/null || fail "PrivacyInfo.xcprivacy no es un plist válido"
 [[ "$(plutil -extract NSPrivacyTracking raw "$PRIVACY_MANIFEST")" == "false" ]] || fail "el manifiesto declara rastreo"
 # La variante de la tienda no puede contener Accesibilidad (prohibida en sandbox; motivo de rechazo 2.4.5).
-SYMBOLS="$(nm -u "$APP/Contents/MacOS/FluFlu")"
+SYMBOLS="$(nm -arch all -u "$APP/Contents/MacOS/FluFlu")"
 [[ "$SYMBOLS" != *"AXIsProcessTrusted"* ]] || fail "el binario usa AXIsProcessTrusted"
 # Tampoco puede observar el teclado: App Review rechazó el tap de escucha (2.4.5, 2026-10-27).
 [[ "$SYMBOLS" != *"CGEventTapCreate"* ]] || fail "el binario crea un event tap"
 [[ "$SYMBOLS" != *"CGRequestListenEventAccess"* ]] || fail "el binario pide Monitorización de entrada"
+for forbidden in AXUIElement CGPreflightListenEventAccess CGPreflightPostEventAccess CGRequestPostEventAccess CGEventPost CGEventCreateKeyboardEvent; do
+    [[ "$SYMBOLS" != *"$forbidden"* ]] || fail "el binario de la tienda importa $forbidden"
+done
 pkgutil --check-signature "$PKG"
 
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+ARCHIVED_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "$ARCHIVE/Info.plist")"
+[[ "$VERSION" == "$ARCHIVED_VERSION" ]] || fail "la versión del paquete difiere del archive"
 if (( VALIDATE )); then
     step "Validando con App Store Connect"
     xcrun altool --validate-app -f "$PKG" -t macos --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
@@ -156,6 +172,5 @@ if (( UPLOAD )); then
 fi
 
 step "Listo"
-VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
 echo "FluFlu $VERSION (build $BUILD_NUMBER) para la Mac App Store$( (( UPLOAD )) || { (( VALIDATE )) && echo ', validado por Apple, sin subir' || echo ', sin subir ni validar'; })"
 echo "$PKG"

@@ -5,6 +5,8 @@ import Testing
 
 @MainActor
 struct OnboardingSettingsTests {
+    private let cloud = OllamaEndpoint(host: .cloud, baseURL: OllamaEndpoint.cloudBaseURL, model: "synthetic")
+
     private func withFreshDefaults(_ body: (UserDefaults) -> Void) {
         let suite = "FluFluTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -17,7 +19,7 @@ struct OnboardingSettingsTests {
         withFreshDefaults { defaults in
             let settings = AppSettings(defaults: defaults)
             #expect(!settings.onboardingCompleted)
-            #expect(!settings.cloudConsent)
+            #expect(!settings.hasConsent(for: cloud))
         }
     }
 
@@ -25,10 +27,45 @@ struct OnboardingSettingsTests {
         withFreshDefaults { defaults in
             let settings = AppSettings(defaults: defaults)
             settings.onboardingCompleted = true
-            settings.cloudConsent = true
+            settings.setConsent(true, for: cloud)
             let reloaded = AppSettings(defaults: defaults)
             #expect(reloaded.onboardingCompleted)
-            #expect(reloaded.cloudConsent)
+            #expect(reloaded.hasConsent(for: cloud))
+        }
+    }
+
+    @Test(arguments: ["cloud", "local"])
+    func legacyConsentRequiresFreshConsent(host: String) {
+        withFreshDefaults { defaults in
+            defaults.set(true, forKey: "cloudConsent")
+            defaults.set(host, forKey: "ollamaHost")
+            defaults.set("https://custom.invalid", forKey: "ollamaLocalURL")
+            let settings = AppSettings(defaults: defaults)
+            #expect(!settings.hasConsent(for: cloud))
+            #expect(settings.ollamaEndpoint.map(settings.hasConsent(for:)) == false)
+            #expect(defaults.object(forKey: "cloudConsent") == nil)
+        }
+    }
+
+    @Test func grantsAndRevokesOnlyTheSpecifiedOrigin() {
+        withFreshDefaults { defaults in
+            let settings = AppSettings(defaults: defaults)
+            func endpoint(_ string: String) -> OllamaEndpoint {
+                OllamaEndpoint(host: .local, baseURL: URL(string: string)!, model: "fake")
+            }
+            let original = endpoint("https://server.invalid/one")
+            settings.setConsent(true, for: original)
+            let equivalent = endpoint("HTTPS://SERVER.INVALID:443/two")
+            #expect(settings.hasConsent(for: equivalent))
+            for url in ["http://server.invalid", "https://server.invalid:444", "https://other.invalid"] {
+                #expect(!settings.hasConsent(for: endpoint(url)))
+            }
+            #expect(!settings.hasConsent(for: cloud))
+            settings.setConsent(true, for: cloud)
+            settings.setConsent(false, for: equivalent)
+            let reloaded = AppSettings(defaults: defaults)
+            #expect(!reloaded.hasConsent(for: original))
+            #expect(reloaded.hasConsent(for: cloud))
         }
     }
 
@@ -73,7 +110,7 @@ struct OllamaConsentGateTests {
         return OllamaTranscriptCleaner(
             endpoint: { OllamaEndpoint(host: .cloud, baseURL: OllamaEndpoint.cloudBaseURL, model: "gemma4:31b") },
             apiKey: { "clave-de-prueba" },
-            consent: { consent },
+            consent: { _ in consent }, locale: Locale(identifier: "es-ES"),
             session: URLSession(configuration: configuration)
         )
     }
@@ -101,12 +138,12 @@ struct OllamaConsentGateTests {
 struct KeyboardAccessVariantTests {
     #if APP_STORE
     @Test func storeVariantNeedsNoPermissionToListen() {
-        // El atajo es un hot key del sistema: lo único que se pide es el permiso de pegar.
+        // El atajo del sistema y la copia manual funcionan sin permisos de teclado.
         #expect(KeyboardAccess.canListen)
         #expect(!KeyboardAccess.reservesKey)
         #expect(!KeyShortcut.supportsModifierOnly)
-        #expect(KeyboardAccess.title == "Pegado automático")
-        #expect(KeyboardAccess.settingsButton == "Continuar")
+        #expect(KeyboardAccess.isGranted)
+        #expect(DictationRecoveryAction.pasteOriginal.rawValue == "Copiar original")
     }
     #else
     @Test func directVariantUsesAccessibilityAndReservesTheKey() {

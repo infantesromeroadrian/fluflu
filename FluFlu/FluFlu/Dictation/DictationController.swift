@@ -17,13 +17,18 @@ final class DictationController {
     private(set) var hasPendingDictation = false
     private(set) var deliveryUncertain = false
     private(set) var audioRestoreNotice: String?
+    private(set) var deliveryNotice: String?
 
     private let settings: AppSettings
     private let effects: DictationEffects
     private var shortcuts: DictationShortcutSource?
     private let appleCleaner: AppleTranscriptCleaner?
-    private let hud: DictationHUD?
+    private let hud: (any DictationHUDPresenting)?
+    private var recoveryID: UUID?
     private var pendingRaw: String?
+    private var pendingLocale: Locale?
+    private var captureRequested = false
+    private var releasedDuringStartup = false
     private var insertionTarget: InsertionTarget?
     private var sessionID: UUID?
     private var terminationObserver: DictationTerminationObserver?
@@ -46,9 +51,11 @@ final class DictationController {
                   appleCleaner: cleaner, hud: DictationHUD())
         hasKeyboardAccess = KeyboardAccess.isGranted
         terminationObserver = DictationTerminationObserver { [weak self] in self?.shutdown() }
+        #if !APP_STORE
         // Sin permisos de teclado no hay atajo ni se puede pegar. En el primer arranque los pide la
         // bienvenida, que antes explica para qué; después, el diálogo del sistema directamente.
         if !hasKeyboardAccess && settings.onboardingCompleted { KeyboardAccess.promptOnce() }
+        #endif
         startShortcuts()
         Task { await warmUp() }
         LaunchAtLogin.applyCommandLineRequest()
@@ -60,12 +67,12 @@ final class DictationController {
     }
 
     init(settings: AppSettings, effects: DictationEffects,
-         appleCleaner: AppleTranscriptCleaner? = nil, hud: DictationHUD? = nil) {
+         appleCleaner: AppleTranscriptCleaner? = nil, hud: (any DictationHUDPresenting)? = nil) {
         self.settings = settings
         self.effects = effects
         self.appleCleaner = appleCleaner
         self.hud = hud
-        hasKeyboardAccess = effects.canPost()
+        hasKeyboardAccess = effects.delivery.hasKeyboardAccess
     }
 
     // MARK: Permisos y preparación
@@ -80,10 +87,13 @@ final class DictationController {
         if KeyboardAccess.canListen, shortcuts?.isRunning != true { startShortcuts() }
     }
 
+    #if !APP_STORE
     func requestKeyboardAccess() {
         KeyboardAccess.request()
         refreshPermissions()
     }
+
+    #endif
 
     /// `false` si el sistema no aceptó el atajo nuevo (en la tienda, uno que ya usa otra app).
     @discardableResult
@@ -104,8 +114,6 @@ final class DictationController {
         if tap.start() {
             shortcuts = tap
             Self.log.info("keyboard tap started; keyboard access=\(self.hasKeyboardAccess)")
-            // En la tienda escuchar y pegar son permisos distintos: se sigue esperando el de pegar.
-            if !KeyboardAccess.isGranted { pollTrustUntilGranted() }
         } else {
             Self.log.error("keyboard tap NOT started; keyboard access=\(self.hasKeyboardAccess)")
             pollTrustUntilGranted()
@@ -177,27 +185,50 @@ final class DictationController {
             gesture.reset()
             return
         }
-        guard effects.canPost() else { gesture.reset(); fail(.accessibilityDenied); return }
-        guard let target = effects.target() else { gesture.reset(); fail(.insertion); return }
-        insertionTarget = target
+        #if !APP_STORE
+        if case .application(let canPost, let target, _) = effects.delivery {
+            guard canPost() else { gesture.reset(); fail(.accessibilityDenied); return }
+            guard let target = target() else { gesture.reset(); fail(.insertion); return }
+            insertionTarget = target
+        }
+        #endif
+        captureRequested = false
+        releasedDuringStartup = false
         pendingNotice = nil
+        deliveryNotice = nil
         noticeReset?.cancel()
         failureReset?.cancel()
         deliveryUncertain = false
         let id = UUID()
         sessionID = id
         apply(.keyPressed)
-        session = Task { await record(id: id) }
+        let locale = settings.locale
+        session = Task { await record(id: id, locale: locale) }
     }
 
     func finishDictation() {
-        guard case .recording = phase else { return }
-        stopCapture()
+        switch phase {
+        case .preparing:
+            guard captureRequested else {
+                sessionID = nil
+                session?.cancel()
+                fail(.releasedBeforeCapture)
+                return
+            }
+            // El primer buffer puede haberse encolado antes de que su aviso llegue al actor.
+            // Cerramos la entrada y dejamos que el transcriptor consuma cuanto ya haya recibido.
+            releasedDuringStartup = true
+            stopCapture(includeTail: false)
+        case .recording:
+            stopCapture()
+        default:
+            return
+        }
         apply(.stopRequested)
     }
 
-    private func stopCapture() {
-        effects.stopCapture()
+    private func stopCapture(includeTail: Bool = true) {
+        effects.stopCapture(includeTail)
         if !effects.endMute() {
             audioRestoreNotice = "No se pudo restaurar el sonido. Comprueba el mute de la salida en Ajustes del Sistema."
         }
@@ -227,6 +258,7 @@ final class DictationController {
     func discardPending() {
         guard case .recovery = phase else { return }
         clearPending()
+        recoveryID = nil
         sessionID = nil
         apply(.reset)
         hud?.hide()
@@ -235,6 +267,7 @@ final class DictationController {
     func retryCleanup() {
         guard case .recovery = phase, !deliveryUncertain, let raw = pendingRaw else { return }
         let id = UUID()
+        recoveryID = nil
         sessionID = id
         phase = .cleaning(raw: raw)
         hud?.show(status: phase.statusText)
@@ -246,28 +279,40 @@ final class DictationController {
         let id = UUID()
         sessionID = id
         // Bloquea inmediatamente un segundo clic, antes de que empiece la tarea.
+        recoveryID = nil
         phase = .cleaning(raw: raw)
+        hud?.show(status: "Preparando el original…")
         session = Task { await deliver(raw, id: id) }
     }
 
     private func isCurrent(_ id: UUID) -> Bool { sessionID == id && !Task.isCancelled }
 
-    private func record(id: UUID) async {
+    private func record(id: UUID, locale: Locale) async {
+        guard isCurrent(id) else { return }
         hud?.show(status: phase.statusText)
         do {
             guard await effects.requestMicrophone() else { throw DictationFailure.microphoneDenied }
             guard isCurrent(id) else { return }
-            try await effects.prepare(settings.locale)
+            try await effects.prepare(locale)
             guard isCurrent(id) else { return }
-            guard case .recording = phase else { gesture.reset(); apply(.reset); hud?.hide(); return }
+            guard case .preparing = phase else { return }
             effects.beginMute(settings.muteOutputDuringDictation)
-            try effects.startCapture(settings.inputDeviceUID)
-            let raw = try await effects.transcribe(settings.locale) { [weak self] partial in
+            captureRequested = true
+            try effects.startCapture(settings.inputDeviceUID) { [weak self] in
+                guard let self, self.sessionID == id, case .preparing = self.phase else { return }
+                self.apply(.captureStarted)
+            }
+            let raw = try await effects.transcribe(locale) { [weak self] partial in
                 guard let self, self.sessionID == id else { return }
                 self.apply(.partialTranscript(partial))
             }
             guard isCurrent(id) else { return }
             stopCapture()
+            if releasedDuringStartup && raw.isEmpty { fail(.releasedBeforeCapture); return }
+            if case .preparing = phase {
+                guard !raw.isEmpty else { fail(.audioEngine); return }
+                apply(.stopRequested)
+            }
             // Un motor puede terminar por sí mismo antes de soltar la tecla.
             if case .recording = phase { apply(.stopRequested) }
             gesture.reset()
@@ -277,6 +322,7 @@ final class DictationController {
                 hud?.hide()
                 return
             }
+            pendingLocale = locale
             pendingRaw = raw
             hasPendingDictation = true
             await processPending(id: id, retry: false)
@@ -285,14 +331,14 @@ final class DictationController {
             stopCapture()
             // Solo el tipo: la descripción de algunos errores podría citar el texto dictado.
             Self.log.error("dictation failed: \((error as? DictationFailure)?.logName ?? String(describing: type(of: error)))")
-            fail((error as? DictationFailure) ?? .transcription)
+            fail(releasedDuringStartup ? .releasedBeforeCapture : (error as? DictationFailure) ?? .transcription)
         }
     }
 
     private func processPending(id: UUID, retry: Bool) async {
-        guard let raw = pendingRaw else { return }
+        guard let raw = pendingRaw, let locale = pendingLocale else { return }
         if retry && !settings.cleanupEnabled {
-            recover(reason: "La limpieza está desactivada. Actívala para reintentar o elige Pegar original.")
+            recover(reason: "La limpieza está desactivada. Actívala para reintentar o elige \(DictationRecoveryAction.pasteOriginal.rawValue).")
             return
         }
         do {
@@ -300,11 +346,11 @@ final class DictationController {
             if settings.cleanupEnabled {
                 let selectedEngine = settings.cleanupEngine
                 let vocabulary = settings.vocabularyTerms
-                cleaned = try await effects.clean(raw, vocabulary)
+                cleaned = try await effects.clean(raw, vocabulary, locale)
                 guard isCurrent(id) else { return }
                 // Defensa también en el borde de entrega, incluidos limpiadores inyectados.
                 if selectedEngine == .ollama && !CleanupGuard.preservesProtectedContent(
-                    cleaned: cleaned, raw: raw, vocabulary: vocabulary) {
+                    cleaned: cleaned, raw: raw, vocabulary: vocabulary, locale: locale) {
                     throw OllamaFailure.changedContent
                 }
                 if cleaned.isEmpty && !CleanupGuard.isOnlyFillerSounds(raw) { throw OllamaFailure.emptyResponse }
@@ -319,7 +365,7 @@ final class DictationController {
             // En un reintento nunca se transforma silenciosamente una decisión explícita en pegar
             // bruto, aunque el ajuste se haya cambiado mientras había texto pendiente.
             if settings.recoverFailedCleanup || retry {
-                recover(reason: reason)
+                recover(reason: DictationFailure.cleanup(reason).userMessage)
             } else {
                 if (error as? OllamaFailure) != .consentMissing {
                     pendingNotice = DictationFailure.cleanup(reason).userMessage
@@ -332,21 +378,34 @@ final class DictationController {
     private func deliver(_ text: String, id: UUID) async {
         guard isCurrent(id) else { return }
         if text.isEmpty { clearPending(); apply(.reset); finishHUD(); return }
-        guard effects.canPost() else { recover(reason: DictationFailure.accessibilityDenied.userMessage); return }
-        guard let insertionTarget, effects.target() == insertionTarget else {
-            recover(reason: "Vuelve a la aplicación donde empezó el dictado y elige Reintentar o Pegar original desde el menú.")
-            return
-        }
         phase = .inserting
         hud?.update(status: phase.statusText)
         do {
-            try await effects.insert(text, insertionTarget)
+            switch effects.delivery {
+            case .clipboard(let copy):
+                try copy(text)
+                let message = "Copiado al portapapeles. Pulsa ⌘V para pegar."
+                pendingNotice = pendingNotice.map { "\(message) \($0)" } ?? message
+            #if !APP_STORE
+            case .application(let canPost, let target, let insert):
+                guard canPost() else { recover(reason: DictationFailure.accessibilityDenied.userMessage); return }
+                guard let insertionTarget, target() == insertionTarget else {
+                    recover(reason: "Vuelve a la aplicación donde empezó el dictado y elige Reintentar limpieza o Pegar original. No se pegará en otra aplicación.")
+                    return
+                }
+                try await insert(text, insertionTarget)
+            #endif
+            }
             guard sessionID == id else { return }
             clearPending()
             apply(.inserted)
             finishHUD()
         } catch {
             guard sessionID == id else { return }
+            if case .clipboard = effects.delivery {
+                recover(reason: TextInsertionFailure.clipboardUnavailable.userMessage)
+                return
+            }
             if let failure = error as? TextInsertionFailure, failure.wasNotDispatched {
                 recover(reason: failure.userMessage)
                 return
@@ -358,6 +417,7 @@ final class DictationController {
     }
 
     private func clearPending() {
+        pendingLocale = nil
         pendingRaw = nil
         hasPendingDictation = false
         deliveryUncertain = false
@@ -368,7 +428,17 @@ final class DictationController {
         gesture.reset()
         Self.log.warning("dictation pending: \(reason)")
         phase = .recovery(reason: reason)
-        hud?.show(status: "Dictado pendiente. Abre el menú de FluFlu.")
+        let id = UUID()
+        recoveryID = id
+        hud?.showRecovery(reason: reason, allowsDelivery: !deliveryUncertain) { [weak self] action in
+            // Una vista o clic de una recuperación anterior no puede actuar sobre otro dictado.
+            guard let self, self.recoveryID == id, case .recovery = self.phase else { return }
+            switch action {
+            case .retryCleanup: self.retryCleanup()
+            case .pasteOriginal: self.pasteOriginal()
+            case .discard: self.discardPending()
+            }
+        }
     }
 
     /// Muestra el aviso pendiente un rato tras pegar, o cierra la HUD si no hay nada que contar.
@@ -376,11 +446,13 @@ final class DictationController {
     private func finishHUD() {
         guard let notice = pendingNotice else { hud?.hide(); return }
         pendingNotice = nil
+        deliveryNotice = notice
         hud?.show(status: notice)
         noticeReset?.cancel()
         noticeReset = Task { [weak self] in
             try? await Task.sleep(for: Self.failureDisplay)
             guard let self, !Task.isCancelled, !self.phase.isBusy else { return }
+            self.deliveryNotice = nil
             self.hud?.hide()
         }
     }

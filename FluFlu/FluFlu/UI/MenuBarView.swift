@@ -6,7 +6,7 @@ struct MenuBarView: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Text(controller.phase.statusText)
+        Text(controller.deliveryNotice ?? controller.phase.statusText)
         if let notice = controller.audioRestoreNotice { Text(notice) }
         ForEach(ShortcutAction.allCases, id: \.self) { action in
             if let shortcut = settings.shortcuts[action] {
@@ -20,7 +20,7 @@ struct MenuBarView: View {
         if case .recovery = controller.phase {
             if !controller.deliveryUncertain {
                 Button("Reintentar limpieza") { controller.retryCleanup() }
-                Button("Pegar original") { controller.pasteOriginal() }
+                Button(DictationRecoveryAction.pasteOriginal.rawValue) { controller.pasteOriginal() }
             }
             Button("Descartar dictado") { controller.discardPending() }
             Divider()
@@ -29,9 +29,11 @@ struct MenuBarView: View {
                 .disabled(controller.phase == .inserting)
             Divider()
         }
+        #if !APP_STORE
         if !controller.hasKeyboardAccess {
             Button("Permisos…") { controller.requestKeyboardAccess() }
         }
+        #endif
         Button("Bienvenida y permisos…") {
             openWindow(id: OnboardingView.windowID)
             NSApp.activate()

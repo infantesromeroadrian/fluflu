@@ -3,6 +3,8 @@
 // La tienda exige App Sandbox y no admite observar el teclado: el atajo es un hot key del sistema y ni el
 // event tap ni Accesibilidad llegan al binario (APP_STORE).
 // Bundle propio: contenedor, permisos y llavero separados de la versión de GitHub.
+// La ficha de App Store Connect recibe un nuevo build de la versión 1.0.0.
+MARKETING_VERSION = 1.0.0
 FLUFLU_BUNDLE_SUFFIX = .AppStore
 ENABLE_APP_SANDBOX = YES
 ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES

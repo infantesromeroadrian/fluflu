@@ -1,70 +1,60 @@
 # Ficha de la Mac App Store (español de España)
 
 ## Nombre
+
 FluFlu
 
 ## Subtítulo (máx. 30)
-Dicta y pega en cualquier app
+
+Dicta y pega con ⌘V
 
 ## Texto promocional (máx. 170)
-Mantén pulsada una tecla, habla y suelta: FluFlu escribe por ti en cualquier app, con el texto ya limpio de muletillas y bien puntuado.
+
+Dicta en tu Mac y pega el texto con ⌘V en un correo, un chat o un documento. Tu voz se reconoce en el equipo. La limpieza con Ollama es opcional.
 
 ## Descripción
-FluFlu es dictado para el Mac pensado para escribir rápido en cualquier sitio: correo, chat, documentos, el navegador o el editor de código.
 
-Cómo funciona:
-• Mantén pulsado el atajo de dictado (⌃⌥Espacio por defecto, cambiable en Ajustes), habla y suéltalo. El texto aparece donde estés escribiendo.
-• Un toque para dictar con las manos libres; otro toque lo termina.
-• Tu voz se reconoce en el propio Mac con el motor de Apple. El audio nunca sale del equipo.
-• Si quieres, FluFlu pule el texto con un modelo de lenguaje en Ollama Cloud, con tu propia cuenta: quita muletillas («eh», «o sea»), corrige la puntuación, respeta tus rectificaciones («a Juan, no, perdón, a Marta») y escribe bien los nombres de tu vocabulario.
+FluFlu convierte tu voz en texto desde la barra de menús. Funciona con el motor de voz de Apple en tu Mac, sin cuenta ni clave para dictar.
 
-Privacidad primero:
-• Nada sale del Mac sin tu consentimiento explícito. Sin él, FluFlu pega el texto tal como lo reconoce el Mac.
-• Sin cuentas de FluFlu, sin analítica, sin publicidad.
-• Tu clave de Ollama se guarda en el llavero de macOS.
+Mantén pulsado ⌃⌥Espacio, espera a ver «Escuchando», habla y suelta el atajo al terminar. Cuando aparezca «Copiado al portapapeles», sitúa el cursor donde quieras escribir y pulsa ⌘V. La copia permanece en este Mac hasta que la sustituyas. Para dictar con las manos libres, toca el atajo una vez y vuelve a tocarlo al terminar.
 
-Requisitos:
-• macOS 26 o posterior.
-• Para la limpieza del texto, una cuenta de Ollama con clave de API (ollama.com). El dictado funciona también sin ella.
-• Idiomas de dictado: español, inglés, francés, alemán, italiano y portugués.
+Puedes cambiar el atajo, el micrófono y el idioma en Ajustes. FluFlu admite español, inglés, francés, alemán, italiano y portugués. El atajo elegido queda reservado mientras FluFlu está abierta.
 
-Nota: el atajo de dictado queda reservado para FluFlu mientras la app está abierta; elige en Ajustes uno que no uses en otras apps.
+Si quieres pulir la puntuación, quitar muletillas o corregir nombres de tu vocabulario, activa la limpieza con Ollama. Para Ollama Cloud necesitas tu propia clave de API, que se guarda en el llavero de macOS. FluFlu pide permiso para el destino remoto que hayas elegido antes de enviarle texto y vocabulario. El audio permanece en el Mac.
+
+Requiere macOS 26 o posterior.
 
 ## Palabras clave (máx. 100)
+
 dictado,voz a texto,transcripción,dictar,teclado,productividad,escribir,voz,notas,micrófono
 
 ## URL de soporte
+
 https://github.com/infantesromeroadrian/fluflu/issues
 
 ## URL de marketing
+
 https://github.com/infantesromeroadrian/fluflu
 
 ## URL de la política de privacidad
+
 https://github.com/infantesromeroadrian/fluflu/blob/main/PRIVACY.md
 
 ## Categoría
+
 Productividad (secundaria: Utilidades)
 
 ## Copyright
+
 © 2026 Adrián Infantes
 
 ## Notas para el revisor (App Review Information)
-FluFlu is a push-to-talk dictation utility that lives in the menu bar (no Dock icon).
 
-How to test:
-1. On first launch a welcome window asks for Microphone and the post-events permission (shown by macOS under Accessibility), an Ollama Cloud API key and explicit consent to send text to Ollama Cloud. The buttons that precede a system permission prompt are labelled "Continuar" (Continue).
-2. Grant the permissions in System Settings when prompted (after granting the paste permission, reopen FluFlu if it does not detect it). The Ollama key step is optional; you can tick the consent checkbox and click "Empezar a dictar".
-3. Open TextEdit, press and HOLD Control-Option-Space, say a sentence (Spanish or English; the language is chosen in Settings → Dictado → Idioma), then release the keys. The cleaned text is pasted at the cursor.
-   Without a key or without consent, FluFlu still works: it pastes the raw transcription.
+FluFlu is a sandboxed menu bar dictation app. This 1.0.0 build uses manual paste. It registers a system hot key and copies the completed transcription to the local clipboard. It does not monitor global keystrokes, request Accessibility or Input Monitoring, request permission to post events, or synthesize Command-V.
 
-Why these permissions (sandboxed, no Accessibility API):
-• Microphone: to capture the dictation while the key is held.
-• Dictation shortcut: a system hot key registered with RegisterEventHotKey. FluFlu does not monitor the keyboard: it has no event tap, does not request Input Monitoring and never sees any keystroke other than its own shortcut.
-• Post events (CGRequestPostEventAccess; macOS lists this permission in the Accessibility pane): to paste the transcribed text into the frontmost app by posting Command-V, which is the core feature of a dictation tool. FluFlu does not use the Accessibility API (AXUIElement / AXIsProcessTrusted) and does not read or control other apps' UI.
-• Network (client): only to call the Ollama Cloud API with the user's own key, after explicit consent (guideline 5.1.2(i)). Speech recognition runs on device with Apple's SpeechAnalyzer; audio never leaves the Mac.
+1. Launch FluFlu and click “Continuar” in the microphone section of the welcome window. Grant microphone access. Leave the Ollama key empty and the remote consent checkbox unchecked. Click “Empezar a dictar”.
+2. Open a blank TextEdit document. Hold Control-Option-Space. Wait for “Escuchando”, dictate a short Spanish sentence such as “Mañana preparo el informe” and release the shortcut.
+3. When FluFlu displays “Copiado al portapapeles”, the document should still be blank. Click in the document and press Command-V to paste the transcription. Paste again to confirm the copy is still available.
+4. To change the language, open the FluFlu menu and select Ajustes → Dictado → Idioma.
 
-Changes since the previous review (submission bd088850, October 27, 2026):
-• Guideline 5.1.1(iv): the button shown before the microphone prompt no longer says "Allow microphone"; it now says "Continuar" (Continue). The same applies to the button before the paste permission.
-• Guideline 2.4.5: FluFlu no longer requests access to keystrokes. The listen-only event tap and the Input Monitoring request were removed from the binary; the dictation shortcut is now a system hot key (RegisterEventHotKey), which needs no permission. The only remaining request is the post-events permission used to paste the dictated text with Command-V, which macOS lists in the Accessibility pane; FluFlu does not use the Accessibility API.
-
-About the Ollama key: text cleanup runs on each user's own Ollama Cloud account, so FluFlu has no shared key. Without a key, dictation works end to end and FluFlu pastes the on-device transcription as is; the welcome window and Settings show where a key would go. If you need to test the cleanup step, please contact us and we will provide a temporary key.
+Speech recognition runs on device. Ollama cleanup is optional. Before making a remote cleanup request the app requires consent for the specific destination shown in the UI. The official Cloud connection uses the user's own API key over HTTPS. No credentials or external subscription are required for steps 1–4.

@@ -49,13 +49,13 @@ final class MicrophoneRecorder {
 
     /// `deviceUID` vacío o nil usa la entrada por defecto del sistema. Si el elegido ya no está
     /// conectado, se avisa y se sigue con el predeterminado.
-    func start(deviceUID: String?) throws {
+    func start(deviceUID: String?, onFirstAudio: @escaping @MainActor @Sendable () -> Void) throws {
         let setupStart = ContinuousClock.now
         guard let device = Self.device(for: deviceUID, warn: true) else { throw DictationFailure.audioEngine }
 
         let ingress = AudioIngress()
         let session = AVCaptureSession()
-        let sink = CaptureAudioSink(ingress: ingress)
+        let sink = CaptureAudioSink(ingress: ingress, onFirstAudio: onFirstAudio)
         let output = AVCaptureAudioDataOutput()
         output.setSampleBufferDelegate(sink, queue: queue)
         do {
@@ -96,14 +96,15 @@ final class MicrophoneRecorder {
     nonisolated static let releaseTail: DispatchTimeInterval = .milliseconds(250)
 
     /// Cierra la entrada tras `releaseTail`: el ingress termina y el consumidor drena lo encolado.
-    /// La parada va a la misma cola serie que el arranque, así nunca lo adelanta. Sin sesión viva
-    /// (segunda llamada, o fallo antes de capturar) el ingress se cierra de inmediato.
-    func stop() {
-        guard let session else { ingress.finish(); return }
+    /// La parada se ordena en la misma cola que el arranque. Una suelta durante el arranque cierra
+    /// la entrada de inmediato para que solo se transcriba lo que ya se había encolado.
+    func stop(includeTail: Bool = true) {
+        guard let session else { return }
         let running = RunningSession(session)
         // El sink se retiene hasta el cierre: el delegado de la salida es débil y sin él no llegaría la cola.
         let (ingress, sink) = (self.ingress, self.sink)
-        queue.asyncAfter(deadline: .now() + Self.releaseTail) {
+        if !includeTail { ingress.finish() }
+        queue.asyncAfter(deadline: .now() + (includeTail ? Self.releaseTail : .milliseconds(0))) {
             running.session.stopRunning()
             ingress.finish()
             _ = sink
@@ -124,10 +125,11 @@ private nonisolated struct RunningSession: @unchecked Sendable {
 nonisolated final class CaptureAudioSink: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
     private static let log = AppLog(category: "audio")
     private let ingress: AudioIngress
-    private var loggedFormat = false
+    private var onFirstAudio: (@MainActor @Sendable () -> Void)?
 
-    init(ingress: AudioIngress) {
+    init(ingress: AudioIngress, onFirstAudio: @escaping @MainActor @Sendable () -> Void) {
         self.ingress = ingress
+        self.onFirstAudio = onFirstAudio
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
@@ -137,11 +139,11 @@ nonisolated final class CaptureAudioSink: NSObject, AVCaptureAudioDataOutputSamp
         guard count > 0, let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)) else { return }
         pcm.frameLength = AVAudioFrameCount(count)
         let status = CMSampleBufferCopyPCMDataIntoAudioBufferList(sampleBuffer, at: 0, frameCount: Int32(count), into: pcm.mutableAudioBufferList)
-        guard status == noErr else { return }
-        if !loggedFormat {
-            loggedFormat = true
+        guard status == noErr, ingress.yield(pcm) else { return }
+        if let onFirstAudio {
+            self.onFirstAudio = nil
+            Task { @MainActor in onFirstAudio() }
             Self.log.info("input format \(format.sampleRate) Hz, \(format.channelCount) ch")
         }
-        ingress.yield(pcm)
     }
 }

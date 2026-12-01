@@ -1,7 +1,178 @@
+import Foundation
 import Testing
 @testable import FluFlu
 
 struct OllamaFidelityTests {
+    @Test(arguments: [
+        ("es-ES", "1,125", "1.125"), ("it-IT", "1,125", "1.125"),
+        ("de-DE", "1,125", "1.125"), ("pt-BR", "1,125", "1.125"),
+        ("en-US", "1.125", "1,125"), ("en-GB", "1.125", "1,125"),
+        ("fr-FR", "1,125", "1\u{202f}125")
+    ])
+    func distinguishesThreeDecimalPlacesFromThousands(identifier: String, decimal: String, grouped: String) {
+        let locale = Locale(identifier: identifier)
+        func preserves(_ raw: String, _ cleaned: String) -> Bool {
+            CleanupGuard.preservesProtectedContent(cleaned: "Mide \(cleaned) metros.", raw: "mide \(raw) metros",
+                                                    vocabulary: [], locale: locale)
+        }
+        #expect(preserves(decimal, decimal))
+        #expect(!preserves(decimal, "1125"))
+        #expect(!preserves("1125", decimal))
+        #expect(!preserves("-" + decimal + "%", "-1125%"))
+        #expect(!preserves(decimal, grouped))
+        #expect(preserves(grouped, "1125"))
+        #expect(preserves("1125", grouped))
+        #expect(preserves("+" + grouped + "‰", "+1125‰"))
+        #expect(!preserves("+" + grouped + "‰", "1125‰"))
+    }
+
+    @Test(arguments: [("es-ES", ",", "Dosis"), ("en-US", ".", "Dose")])
+    func preservesDecimalsWithoutAnIntegerPart(identifier: String, separator: String, label: String) {
+        let locale = Locale(identifier: identifier)
+        func preserves(_ raw: String, _ cleaned: String) -> Bool {
+            CleanupGuard.preservesProtectedContent(cleaned: "\(label) \(cleaned)", raw: "\(label) \(raw)",
+                                                    vocabulary: [], locale: locale)
+        }
+        let fraction = separator + "5"
+        #expect(!preserves(fraction + " mg", "5 mg"))
+        #expect(!preserves("5 mg", fraction + " mg"))
+        #expect(preserves(fraction + " mg", "0" + fraction + " mg"))
+        #expect(!preserves("−" + fraction + "mg", "0" + fraction + "mg"))
+        #expect(preserves("−" + fraction + "%", "-0" + fraction + "%"))
+        #expect(!preserves("+" + fraction + "‰", "+0" + fraction + "%"))
+        let ambiguous = separator == "," ? ".5" : ",5"
+        #expect(preserves(ambiguous, ambiguous))
+        #expect(!preserves(ambiguous, "5"))
+        #expect(!preserves(ambiguous, "0" + fraction))
+    }
+
+    @Test func unresolvedGroupingKeepsItsSpelling() {
+        for literal in ["1,125", "1.125", "1,234.567"] {
+            #expect(!CleanupGuard.preservesProtectedContent(cleaned: "1125", raw: literal, vocabulary: []))
+            #expect(CleanupGuard.preservesProtectedContent(cleaned: literal, raw: literal, vocabulary: []))
+        }
+    }
+
+    @Test func keepsUnarySignWhenDashTouchesSecondNumber() {
+        #expect(!CleanupGuard.preservesProtectedContent(cleaned: "Valores 16 20.", raw: "valores 16 -20", vocabulary: []))
+    }
+
+    @Test func permitsWhitespaceSeparatedRange() {
+        #expect(CleanupGuard.preservesProtectedContent(cleaned: "Intervalo 16-20.", raw: "intervalo 16 - 20", vocabulary: []))
+    }
+
+    @Test(arguments: [" ", "  ", "\t", "\n"])
+    func distinguishesRangeSeparatorFromUnarySign(separator: String) {
+        for (lower, upper) in [("16", "20"), ("2.5", "3.5"), ("1e3", "2e3")] {
+            let raw = "intervalo \(lower)\(separator)-\(separator)\(upper)"
+            let compact = "Intervalo \(lower)-\(upper)."
+            #expect(CleanupGuard.preservesProtectedContent(cleaned: compact, raw: raw, vocabulary: []))
+            #expect(CleanupGuard.preservesProtectedContent(cleaned: raw, raw: compact, vocabulary: []))
+        }
+        #expect(CleanupGuard.preservesProtectedContent(cleaned: "Intervalo -16-20.", raw: "intervalo -\(separator)16 -\(separator)20", vocabulary: []))
+        #expect(CleanupGuard.preservesProtectedContent(cleaned: "Intervalo 16--20.", raw: "intervalo 16 - -\(separator)20", vocabulary: []))
+        #expect(CleanupGuard.preservesProtectedContent(cleaned: "Intervalo 16-+20.", raw: "intervalo 16 - +\(separator)20", vocabulary: []))
+        #expect(!CleanupGuard.preservesProtectedContent(cleaned: "Intervalo 16-20.", raw: "intervalo -\(separator)16 - 20", vocabulary: []))
+        #expect(!CleanupGuard.preservesProtectedContent(cleaned: "Intervalo 16-20.", raw: "intervalo 16 - -\(separator)20", vocabulary: []))
+        #expect(!CleanupGuard.preservesProtectedContent(cleaned: "Valores 16, 20.", raw: "valores 16, -\(separator)20", vocabulary: []))
+        #expect(!CleanupGuard.preservesProtectedContent(cleaned: "Valores 16 y 20.", raw: "valores 16 y -\(separator)20", vocabulary: []))
+        #expect(!CleanupGuard.preservesProtectedContent(cleaned: "Valores 16, 20.", raw: "valores 16, -\(separator)veinte", vocabulary: []))
+        #expect(!CleanupGuard.preservesProtectedContent(cleaned: "Intervalo 16-21.", raw: "intervalo 16 -\(separator)20", vocabulary: []))
+        #expect(!CleanupGuard.preservesProtectedContent(cleaned: "Intervalo 20-16.", raw: "intervalo 16 -\(separator)20", vocabulary: []))
+        #expect(!CleanupGuard.preservesProtectedContent(cleaned: "Valores 16 20.", raw: "valores 16\(separator)-20", vocabulary: []))
+        #expect(!CleanupGuard.preservesProtectedContent(cleaned: "Valores 16 20.", raw: "valores 16\(separator)+20", vocabulary: []))
+    }
+
+    @Test(arguments: [
+        ("valor - dieciséis", "Valor 16."),
+        ("sube dieciséis  %", "Sube 16.")
+    ])
+    func rejectsReportedSeparatedMarkers(raw: String, cleaned: String) {
+        #expect(!CleanupGuard.preservesProtectedContent(cleaned: cleaned, raw: raw, vocabulary: []))
+    }
+
+    @Test(arguments: [" ", "  ", "\t", "\n"])
+    func preservesMarkersAcrossWhitespace(separator: String) {
+        for sign in ["-", "+"] {
+            let raw = "valor \(sign)\(separator)dieciséis"
+            let spacedDigits = "Valor \(sign)\(separator)16."
+            #expect(CleanupGuard.preservesProtectedContent(cleaned: "Valor \(sign)16.", raw: raw, vocabulary: []))
+            #expect(CleanupGuard.preservesProtectedContent(cleaned: spacedDigits, raw: raw, vocabulary: []))
+            #expect(!CleanupGuard.preservesProtectedContent(cleaned: "Valor 16.", raw: raw, vocabulary: []))
+            #expect(!CleanupGuard.preservesProtectedContent(cleaned: "Valor 16.", raw: spacedDigits, vocabulary: []))
+        }
+        for marker in ["%", "‰"] {
+            let raw = "sube dieciséis\(separator)\(marker)"
+            let spacedDigits = "Sube 16\(separator)\(marker)."
+            #expect(CleanupGuard.preservesProtectedContent(cleaned: "Sube 16\(marker).", raw: raw, vocabulary: []))
+            #expect(CleanupGuard.preservesProtectedContent(cleaned: spacedDigits, raw: raw, vocabulary: []))
+            #expect(!CleanupGuard.preservesProtectedContent(cleaned: "Sube 16.", raw: raw, vocabulary: []))
+            #expect(!CleanupGuard.preservesProtectedContent(cleaned: "Sube 16.", raw: spacedDigits, vocabulary: []))
+        }
+    }
+
+    @Test(arguments: [
+        ("necesito treinta y dos unidades", "Necesito 32 unidades."),
+        ("necesito dieciséis unidades", "Necesito 16 unidades."),
+        ("necesito 1 unidad", "Necesito una unidad.")
+    ])
+    func permitsReportedNumericEquivalences(raw: String, cleaned: String) {
+        #expect(CleanupGuard.preservesProtectedContent(cleaned: cleaned, raw: raw, vocabulary: []))
+    }
+
+    @Test(arguments: [
+        ("necesito 32 unidades", "Necesito treinta y dos unidades."),
+        ("necesito 16 unidades", "Necesito dieciséis unidades."),
+        ("necesito una unidad", "Necesito 1 unidad."),
+        ("necesito veintidós unidades", "Necesito 22 unidades."),
+        ("son noventa y nueve unidades", "Son 99 unidades."),
+        ("treinta y dos, cuarenta y tres", "32, 43."),
+        ("son treinta y una unidades", "Son 31 unidades."),
+        ("valor -dieciséis", "Valor -16."),
+        ("sube dieciséis %", "Sube 16%."),
+        ("necesito doscientos mil elementos", "Necesito doscientos mil elementos."),
+        ("elige una opción", "Elige una opción."),
+        ("10 30", "10:30"),
+        ("fecha 12 05 2026", "Fecha 12/05/2026.")
+    ])
+    func permitsBoundedNumericFormatting(raw: String, cleaned: String) {
+        #expect(CleanupGuard.preservesProtectedContent(cleaned: cleaned, raw: raw, vocabulary: []))
+    }
+
+    @Test(arguments: [
+        ("necesito treinta y dos unidades", "Necesito 30 y 2 unidades."),
+        ("necesito dieciséis unidades", "Necesito 17 unidades."),
+        ("necesito 1 unidad", "Necesito unidad."),
+        ("necesito unidad", "Necesito una unidad."),
+        ("necesito una unidad", "Necesito 2 unidades."),
+        ("necesito una unidad", "Necesito unidad."),
+        ("necesito unidades", "Necesito 1 unidades."),
+        ("elige una opción", "Elige 1 opción."),
+        ("elige la opción", "Elige 1 opción."),
+        ("treinta y dos, dieciséis", "16, 32."),
+        ("treinta y dos, treinta y dos", "32."),
+        ("valor -dieciséis", "Valor 16."),
+        ("valor +dieciséis", "Valor 16."),
+        ("sube dieciséis %", "Sube 16."),
+        ("sube dieciséis ‰", "Sube 16%."),
+        ("necesito doscientos elementos", "Necesito elementos."),
+        ("necesito doscientos elementos", "Necesito trescientos elementos."),
+        ("necesito dos mil elementos", "Necesito 2 elementos."),
+        ("necesito dos mil elementos", "Necesito 2 1000 elementos."),
+        ("necesito treinta y veinte elementos", "Necesito 50 elementos."),
+        ("necesito one item", "Necesito item."),
+        ("necesito ciento una unidades", "Necesito ciento unidades."),
+        ("necesito un millón de unidades", "Necesito millón de unidades."),
+        ("necesito dos y una unidad", "Necesito dos y unidad."),
+        ("sin dieciséis unidades", "Con 16 unidades."),
+        ("abre /tmp/dieciseis.txt", "Abre /tmp/16.txt."),
+        ("visita https://example.com/dieciseis", "Visita https://example.com/16."),
+        ("usa lote_16", "Usa lote_17.")
+    ])
+    func rejectsChangedOrAmbiguousNumerals(raw: String, cleaned: String) {
+        #expect(!CleanupGuard.preservesProtectedContent(cleaned: cleaned, raw: raw, vocabulary: []))
+    }
+
     @Test(arguments: [
         ("eh bueno tenemos 12 tareas", "Tenemos 12 tareas."),
         ("hola como estas", "Hola, ¿cómo estás?"),
@@ -29,7 +200,7 @@ struct OllamaFidelityTests {
         ("compara gpt 4 con claude", "Compara GPT-4 con Claude.")
     ])
     func permitsEditing(raw: String, cleaned: String) {
-        #expect(CleanupGuard.preservesProtectedContent(cleaned: cleaned, raw: raw, vocabulary: ["PostgreSQL", "userID"]))
+        #expect(CleanupGuard.preservesProtectedContent(cleaned: cleaned, raw: raw, vocabulary: ["PostgreSQL", "userID"], locale: Locale(identifier: "es-ES")))
     }
 
     @Test(arguments: [

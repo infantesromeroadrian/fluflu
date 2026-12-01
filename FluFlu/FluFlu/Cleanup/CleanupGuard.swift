@@ -57,13 +57,17 @@ nonisolated enum CleanupGuard {
     /// Protege el valor de las cifras, las negaciones y los literales, no su grafía: la limpieza
     /// existe para escribir «20», «1.000», «iPhone» o «fine-tuning» donde se dictó otra forma, y
     /// rechazarlo pegaba el texto bruto con un aviso de fallo en dictados correctos (2026-11-13).
-    static func preservesProtectedContent(cleaned: String, raw: String, vocabulary: [String]) -> Bool {
+    static func preservesProtectedContent(cleaned: String, raw: String, vocabulary: [String], locale: Locale? = nil) -> Bool {
         if cleaned.isEmpty { return isOnlyFillerSounds(raw) }
-        guard numericValues(raw) == numericValues(cleaned) else { return false }
+        let source = folded(raw)
+        let result = folded(cleaned)
+        let sourceNumbers = numberSpans(in: source, locale: locale)
+        let resultNumbers = numberSpans(in: result, locale: locale)
+        guard sourceNumbers.flatMap(\.values) == resultNumbers.flatMap(\.values) else { return false }
         guard preservesNegations(cleaned: cleaned, raw: raw) else { return false }
         guard preservesLiterals(cleaned: cleaned, raw: raw, vocabulary: vocabulary) else { return false }
-        let content = words(raw).filter { !discourseFillers.contains($0) }
-        let remaining = words(cleaned).filter { !discourseFillers.contains($0) }
+        let content = contentWords(source, numbers: sourceNumbers).filter { !discourseFillers.contains($0) }
+        let remaining = contentWords(result, numbers: resultNumbers).filter { !discourseFillers.contains($0) }
         guard !content.isEmpty else { return true }
         // Cuenta ocurrencias, no solo términos únicos: tampoco permite truncar repeticiones largas.
         return Double(remaining.count) >= minKeptFraction * Double(content.count)
@@ -71,14 +75,17 @@ nonisolated enum CleanupGuard {
 
     // MARK: Cifras
 
-    private static let numberPattern = #"(?<![\p{L}\p{N}_])[+-]?\d+(?:[.,:/-]\d+)*(?:[eE][+-]?\d+)?(?:\s?[%‰])?"#
-    private static let groupedThousands = #"^[+-]?\d{1,3}(?:[.,]\d{3})+[%‰]?$"#
-    /// Numerales de una palabra. Quedan fuera «un/uno/una/one» (artículos) y los compuestos
-    /// («treinta y dos»): esos siguen exigiendo la misma grafía, que es la dirección segura.
+    private static let numberPattern = #"(?:(?<![\p{L}\p{N}_])(?:[+−-]\s*)?\d+(?:[.,:/\u00A0\u202F-]\d+)*|(?:[+−-]\s*)?[.,]\d+)(?:[eE][+-]?\d+)?(?:\s*[%‰])?"#
+    /// Cardinales españoles hasta 99; cien y mil solo aislados. Las formas inglesas existentes
+    /// se conservan, sin intentar interpretar su gramática compuesta.
     private static let spelledNumbers: [String: String] = [
         "cero": "0", "dos": "2", "tres": "3", "cuatro": "4", "cinco": "5", "seis": "6", "siete": "7",
         "ocho": "8", "nueve": "9", "diez": "10", "once": "11", "doce": "12", "trece": "13",
-        "catorce": "14", "quince": "15", "veinte": "20", "treinta": "30", "cuarenta": "40",
+        "catorce": "14", "quince": "15", "dieciseis": "16", "diecisiete": "17", "dieciocho": "18",
+        "diecinueve": "19", "veinte": "20", "veintiuno": "21", "veintiun": "21", "veintiuna": "21",
+        "veintidos": "22", "veintitres": "23", "veinticuatro": "24", "veinticinco": "25",
+        "veintiseis": "26", "veintisiete": "27", "veintiocho": "28", "veintinueve": "29",
+        "uno": "1", "un": "1", "una": "1", "treinta": "30", "cuarenta": "40",
         "cincuenta": "50", "sesenta": "60", "setenta": "70", "ochenta": "80", "noventa": "90",
         "cien": "100", "mil": "1000",
         "zero": "0", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7",
@@ -87,31 +94,163 @@ nonisolated enum CleanupGuard {
         "ninety": "90",
     ]
 
-    /// Cifras del texto en orden y en forma canónica, para comparar valor y no formato.
-    static func numericValues(_ text: String) -> [String] {
-        let folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-        let digits = folded.split(separator: " ", omittingEmptySubsequences: false).map { word -> String in
-            let core = word.trimmingCharacters(in: .punctuationCharacters)
-            guard let value = spelledNumbers[core] else { return String(word) }
-            return word.replacingOccurrences(of: core, with: value)
-        }.joined(separator: " ")
-        return matches(numberPattern, in: digits).flatMap(canonicalNumber)
+    private static let spanishTens: Set<String> = ["treinta", "cuarenta", "cincuenta", "sesenta", "setenta", "ochenta", "noventa"]
+    private static let spanishUnits: Set<String> = ["un", "uno", "una", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve"]
+    /// Reconocidos como numéricos pero no convertidos: nunca se pierden silenciosamente.
+    /// Las magnitudes compuestas y los ordinales exigen conservar su expresión literal.
+    private static let opaqueNumbers: Set<String> = [
+        "ciento", "cientos", "doscientos", "doscientas", "trescientos", "trescientas", "cuatrocientos", "cuatrocientas",
+        "quinientos", "quinientas", "seiscientos", "seiscientas", "setecientos", "setecientas",
+        "ochocientos", "ochocientas", "novecientos", "novecientas", "miles", "millon", "millones", "billon", "billones",
+        "trillon", "trillones", "primero", "primera", "segundo", "segunda", "tercero", "tercera",
+        "one", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+        "hundred", "thousand", "million", "billion"
+    ]
+
+    private struct NumberSpan {
+        let range: NSRange
+        let values: [String]
     }
 
-    /// «1.000» y «1000» son la misma cifra; «2,5» y «2.5» también; «10:30» equivale a «10 30».
-    /// El signo y el exponente se conservan: cambiarlos sí altera el valor.
-    private static func canonicalNumber(_ literal: String) -> [String] {
-        var number = literal.filter { !$0.isWhitespace }
-        if number.range(of: groupedThousands, options: .regularExpression) != nil {
-            number.removeAll { $0 == "." || $0 == "," }
-            return [number]
+    private static func folded(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+
+    /// Una expresión numérica ocupa una unidad de contenido a ambos lados: escribir «32» no
+    /// resume las tres palabras de «treinta y dos».
+    private static func contentWords(_ text: String, numbers: [NumberSpan]) -> [String] {
+        let normalized = NSMutableString(string: text)
+        for span in numbers.reversed() {
+            normalized.replaceCharacters(in: span.range, with: " " + Array(repeating: "numero", count: span.values.count).joined(separator: " ") + " ")
         }
-        number = number.replacingOccurrences(of: ",", with: ".")
-        if number.contains(where: { $0 == "e" || $0 == "E" }) { return [number] }
+        return words(normalized as String)
+    }
+
+    private static func numberSpans(in text: String, locale: Locale?) -> [NumberSpan] {
+        let source = text as NSString
+        func ranges(_ pattern: String) -> [NSRange] {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+            return regex.matches(in: text, range: NSRange(location: 0, length: source.length)).map(\.range)
+        }
+        var spans = ranges(numberPattern).map { NumberSpan(range: $0, values: canonicalNumber(source.substring(with: $0), locale: locale)) }
+        let terms = Set(spelledNumbers.keys).union(opaqueNumbers).sorted().joined(separator: "|")
+        let candidates = ranges("(?<![\\p{L}\\p{N}_])(?:" + terms + ")(?![\\p{L}\\p{N}_])")
+        let numerals = candidates.enumerated().compactMap { index, range -> NSRange? in
+            let word = source.substring(with: range)
+            guard word == "un" || word == "una" else { return range }
+            // Artículos solo donde la cantidad resulta explícita: «una unidad», o dentro de 31–99.
+            let suffix = source.substring(from: NSMaxRange(range))
+            if suffix.range(of: #"^\s+unidad\b"#, options: .regularExpression) != nil { return range }
+            // En un compuesto no admitido («ciento una») el artículo pertenece al número;
+            // se retiene en su firma literal, aunque no sepamos convertir el compuesto.
+            for neighbor in [index - 1, index + 1] where candidates.indices.contains(neighbor) {
+                let other = candidates[neighbor]
+                let left = neighbor < index ? other : range
+                let right = neighbor < index ? range : other
+                let gap = source.substring(with: NSRange(location: NSMaxRange(left), length: right.location - NSMaxRange(left)))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if gap.isEmpty || gap == "y" { return range }
+            }
+            return nil
+        }
+        var index = 0
+        while index < numerals.count {
+            let start = index
+            var end = index
+            while end + 1 < numerals.count {
+                let gap = source.substring(with: NSRange(location: NSMaxRange(numerals[end]), length: numerals[end + 1].location - NSMaxRange(numerals[end])))
+                let separator = gap.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard separator.isEmpty || separator == "y" else { break }
+                end += 1
+            }
+            let range = NSRange(location: numerals[start].location, length: NSMaxRange(numerals[end]) - numerals[start].location)
+            let expression = source.substring(with: range)
+            let parts = words(expression)
+            let value: String
+            if start == end, let number = spelledNumbers[expression] {
+                value = number
+            } else if parts.count == 3, spanishTens.contains(parts[0]), parts[1] == "y", spanishUnits.contains(parts[2]),
+                      let tens = spelledNumbers[parts[0]].flatMap(Int.init), let units = spelledNumbers[parts[2]].flatMap(Int.init) {
+                value = String(tens + units)
+            } else {
+                value = "literal:" + parts.joined(separator: " ")
+            }
+            var protectedRange = range
+            var protectedValue = value
+            // El espaciado no puede borrar un signo ni un marcador de porcentaje.
+            let prefix = source.substring(to: range.location)
+            if let signRange = prefix.range(of: #"[+-]\s*$"#, options: .regularExpression) {
+                let sign = String(prefix[signRange])
+                let length = (sign as NSString).length
+                protectedRange.location -= length
+                protectedRange.length += length
+                protectedValue = sign.filter { !$0.isWhitespace } + protectedValue
+            }
+            let suffix = source.substring(from: NSMaxRange(range))
+            if let percent = suffix.range(of: #"^\s*[%‰]"#, options: .regularExpression) {
+                let marker = String(suffix[percent])
+                protectedRange.length += (marker as NSString).length
+                protectedValue += marker.filter { !$0.isWhitespace }
+            }
+            spans.append(NumberSpan(range: protectedRange, values: [protectedValue]))
+            index = end + 1
+        }
+        let ordered = spans.sorted { $0.range.location < $1.range.location }
+        return ordered.enumerated().map { index, span in
+            guard index > 0, span.values.first?.hasPrefix("-") == true else { return span }
+            let previousEnd = NSMaxRange(ordered[index - 1].range)
+            let gap = source.substring(with: NSRange(location: previousEnd, length: span.range.location - previousEnd))
+            let literal = source.substring(with: span.range)
+            // Solo el guion separado a ambos lados normaliza un rango («16 - 20» → «16-20»).
+            // «16 -20» sigue siendo ambiguo: conservamos el signo. Una coma, «y» u otro
+            // guion también lo mantienen: «16, - 20», «16 y - 20», «16 - - 20».
+            guard !gap.isEmpty, gap.allSatisfy(\.isWhitespace), literal.first == "-",
+                  literal.dropFirst().first?.isWhitespace == true else { return span }
+            var values = span.values
+            values[0].removeFirst()
+            return NumberSpan(range: span.range, values: values)
+        }
+    }
+
+    /// Solo se elimina la agrupación de miles propia del idioma de la transcripción.
+    /// Los signos y exponentes se conservan; los grupos de fechas y horas mantienen el orden.
+    private static func canonicalNumber(_ literal: String, locale: Locale?) -> [String] {
+        var number = literal.replacingOccurrences(of: "−", with: "-")
+            .replacingOccurrences(of: #"(?<=[+-])\s+|\s+(?=[%‰])"#, with: "", options: .regularExpression)
         let sign = number.first == "+" || number.first == "-" ? String(number.removeFirst()) : ""
-        var parts = number.split(whereSeparator: { ":/-".contains($0) }).map(String.init)
-        if !parts.isEmpty { parts[0] = sign + parts[0] }
-        return parts
+        let marker = number.last == "%" || number.last == "‰" ? String(number.removeLast()) : ""
+        // El signo del exponente no separa dos cantidades.
+        let parts = number.contains("e") ? [number] : number.components(separatedBy: CharacterSet(charactersIn: ":/-"))
+        var values = parts.map { canonicalMagnitude($0, locale: locale) }
+        values[0] = sign + values[0]
+        values[values.count - 1] += marker
+        return values
+    }
+
+    private static func canonicalMagnitude(_ number: String, locale: Locale?) -> String {
+        guard number.contains(where: { ".,\u{00a0}\u{202f}".contains($0) }) else { return number }
+        let decimal = locale?.decimalSeparator
+        if number.first == "." || number.first == "," {
+            // «,5» solo admite el cero inicial implícito si el idioma reconoce ese separador.
+            return number.first.map(String.init) == decimal ? "0." + number.dropFirst() : "literal:" + number
+        }
+        if let grouping = locale?.groupingSeparator, let decimal, number.contains(grouping) {
+            let group = NSRegularExpression.escapedPattern(for: grouping)
+            let point = NSRegularExpression.escapedPattern(for: decimal)
+            let pattern = #"^[1-9]\d{0,2}(?:"# + group + #"\d{3})+(?:"# + point + #"\d+)?$"#
+            if number.range(of: pattern, options: .regularExpression) != nil {
+                return number.replacingOccurrences(of: grouping, with: "").replacingOccurrences(of: decimal, with: ".")
+            }
+        }
+        // Un separador único es decimal si no parece una agrupación de miles o coincide con el
+        // decimal del idioma. La marca literal evita equiparar grafías dudosas, incluidas las mixtas.
+        if number.range(of: #"^\d+[.,]\d+(?:e[+-]?\d+)?$"#, options: .regularExpression) != nil {
+            if number.range(of: #"^\d{1,3}[.,]\d{3}(?:e[+-]?\d+)?$"#, options: .regularExpression) == nil
+                || decimal.map(number.contains) == true {
+                return number.replacingOccurrences(of: ",", with: ".")
+            }
+        }
+        return "literal:" + number
     }
 
     // MARK: Negaciones

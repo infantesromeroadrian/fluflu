@@ -1,43 +1,12 @@
 import AppKit
 
-/// Permisos que necesitan el atajo global (escuchar el teclado) y el pegado (simular ⌘V).
-/// Fuera de la tienda los cubre Accesibilidad, que además deja consumir la tecla. La Mac App Store
-/// exige sandbox y no admite observar el teclado: allí el atajo es un hot key del sistema, sin
-/// permiso, y solo queda el permiso PostEvent para pegar (compatible con el sandbox según Apple DTS).
 @MainActor
 enum KeyboardAccess {
     #if APP_STORE
-    /// El atajo es un hot key del sistema (`SystemHotKeys`): no observa el teclado ni pide permiso.
+    // El sistema gestiona el atajo registrado y el usuario pega el dictado manualmente.
     static let canListen = true
-    static var canPost: Bool { CGPreflightPostEventAccess() }
-    /// El sistema consume la combinación registrada; no hay modificadoras solas que reservar.
     static let reservesKey = false
-    static let title = "Pegado automático"
-    /// macOS lista el permiso de pegar (PostEvent) en el panel Accesibilidad: se nombra el panel real
-    /// para que se encuentre, aunque FluFlu no use las funciones de accesibilidad.
-    static let detail = "Para pegar el texto dictado donde estés escribiendo, FluFlu envía ⌘V a la app activa. macOS muestra este permiso en el panel Accesibilidad. El atajo de dictado no necesita ningún permiso."
-    /// Texto neutro: App Review rechaza botones que dirigen la respuesta a un permiso (5.1.1(iv)).
-    static let settingsButton = "Continuar"
-    private static let postSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
-    /// Si ya se mostró el diálogo. `CGRequestPostEventAccess` solo lo enseña la primera vez y devuelve
-    /// `false` al momento; recordarlo permite ir a Ajustes en vez de no hacer nada.
-    private static let askedPostKey = "keyboardAccess.askedPost"
-
-    /// La primera vez sale el diálogo del sistema; si ya se pidió, se abre el panel de Ajustes. La
-    /// petición se hace siempre: es la que añade FluFlu a la lista (un `tccutil reset` la quita).
-    static func request() {
-        guard !canPost else { return }
-        let askedBefore = UserDefaults.standard.bool(forKey: askedPostKey)
-        UserDefaults.standard.set(true, forKey: askedPostKey)
-        if !CGRequestPostEventAccess() && askedBefore { NSWorkspace.shared.open(postSettingsURL) }
-    }
-
-    /// Solo el diálogo, sin abrir Ajustes: lo usa el arranque cuando la bienvenida ya se completó.
-    static func promptOnce() {
-        guard !canPost else { return }
-        UserDefaults.standard.set(true, forKey: askedPostKey)
-        _ = CGRequestPostEventAccess()
-    }
+    static let isGranted = true
     #else
     static var canListen: Bool { AXIsProcessTrusted() }
     static var canPost: Bool { AXIsProcessTrusted() }
@@ -60,7 +29,6 @@ enum KeyboardAccess {
         let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
     }
-    #endif
-
     static var isGranted: Bool { canListen && canPost }
+    #endif
 }

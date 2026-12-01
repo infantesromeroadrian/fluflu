@@ -30,6 +30,8 @@ nonisolated final class OllamaStubProtocol: URLProtocol {
 @Suite(.serialized)
 @MainActor
 struct OllamaBoundaryTests {
+    private let spanish = Locale(identifier: "es-ES")
+
     private func session(status: Int = 200, content: String = "Hola.") -> URLSession {
         OllamaStubProtocol.state.withLock { $0 = .init(status: status, content: content) }
         let config = URLSessionConfiguration.ephemeral
@@ -43,7 +45,7 @@ struct OllamaBoundaryTests {
         var reads = 0
         let cleaner = OllamaTranscriptCleaner(
             endpoint: { OllamaEndpoint(host: .cloud, baseURL: URL(string: "https://ollama.com:443")!, model: "fake") },
-            apiKey: { reads += 1; return " synthetic-key " }, consent: { true }, session: session)
+            apiKey: { reads += 1; return " synthetic-key " }, consent: { _ in true }, locale: spanish, session: session)
         #expect(try await cleaner.clean("hola", vocabulary: []) == "Hola.")
         #expect(reads == 1)
         #expect(OllamaStubProtocol.state.withLock { $0.requests.first?.value(forHTTPHeaderField: "Authorization") } == "Bearer synthetic-key")
@@ -55,7 +57,7 @@ struct OllamaBoundaryTests {
         defer { session.invalidateAndCancel() }
         var reads = 0
         let cleaner = OllamaTranscriptCleaner(endpoint: { OllamaEndpoint(host: .local, baseURL: URL(string: url)!, model: "fake") },
-                                              apiKey: { reads += 1; return "synthetic-key" }, consent: { true }, session: session)
+                                              apiKey: { reads += 1; return "synthetic-key" }, consent: { _ in true }, locale: spanish, session: session)
         _ = try await cleaner.clean("hola", vocabulary: [])
         #expect(reads == 0)
         #expect(OllamaStubProtocol.state.withLock { $0.requests.first?.value(forHTTPHeaderField: "Authorization") } == nil)
@@ -69,7 +71,7 @@ struct OllamaBoundaryTests {
         defer { session.invalidateAndCancel() }
         var reads = 0
         let cleaner = OllamaTranscriptCleaner(endpoint: { OllamaEndpoint(host: .cloud, baseURL: URL(string: url)!, model: "fake") },
-                                              apiKey: { reads += 1; return "synthetic-key" }, consent: { true }, session: session)
+                                              apiKey: { reads += 1; return "synthetic-key" }, consent: { _ in true }, locale: spanish, session: session)
         await #expect(throws: OllamaFailure.invalidEndpoint) { try await cleaner.clean("hola", vocabulary: []) }
         #expect(reads == 0)
         #expect(OllamaStubProtocol.state.withLock { $0.requests.isEmpty })
@@ -82,7 +84,7 @@ struct OllamaBoundaryTests {
         var endpoint = OllamaEndpoint(host: .cloud, baseURL: OllamaEndpoint.cloudBaseURL, model: "fake")
         var reads = 0
         let cleaner = OllamaTranscriptCleaner(endpoint: { endpoint }, apiKey: { reads += 1; return "synthetic-key" },
-                                              consent: { consent.withLock { $0 } }, session: session)
+                                              consent: { _ in consent.withLock { $0 } }, locale: spanish, session: session)
         await #expect(throws: OllamaFailure.consentMissing) { try await cleaner.clean("hola", vocabulary: []) }
         #expect(reads == 0)
         #expect(OllamaStubProtocol.state.withLock { $0.requests.isEmpty })
@@ -96,11 +98,36 @@ struct OllamaBoundaryTests {
         #expect(OllamaStubProtocol.state.withLock { $0.requests.count } == 2)
     }
 
+    @Test func changingDestinationBlocksTransportUntilItsOriginIsGranted() async throws {
+        let session = session()
+        defer { session.invalidateAndCancel() }
+        let suite = "FluFluTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let cloud = try #require(settings.ollamaEndpoint)
+        settings.setConsent(true, for: cloud)
+        var keyReads = 0
+        let cleaner = OllamaTranscriptCleaner(endpoint: { settings.ollamaEndpoint },
+            apiKey: { keyReads += 1; return "synthetic" }, consent: settings.hasConsent(for:), locale: spanish, session: session)
+        _ = try await cleaner.clean("hola", vocabulary: [])
+        settings.ollamaHost = .local
+        settings.ollamaLocalURL = "https://custom.invalid"
+        await #expect(throws: OllamaFailure.consentMissing) { try await cleaner.clean("hola", vocabulary: []) }
+        #expect(OllamaStubProtocol.state.withLock { $0.requests.count } == 1)
+        settings.setConsent(true, for: try #require(settings.ollamaEndpoint))
+        _ = try await cleaner.clean("hola", vocabulary: [])
+        #expect(keyReads == 1)
+        let requests = OllamaStubProtocol.state.withLock { $0.requests }
+        #expect(requests.map { $0.url?.host() } == ["ollama.com", "custom.invalid"])
+        #expect(requests.last?.value(forHTTPHeaderField: "Authorization") == nil)
+    }
+
     @Test func redirectResponseIsActionableAndNoFollowupIsSent() async {
         let session = session(status: 302)
         defer { session.invalidateAndCancel() }
         let cleaner = OllamaTranscriptCleaner(endpoint: { OllamaEndpoint(host: .local, baseURL: OllamaEndpoint.defaultLocalBaseURL, model: "fake") },
-                                              apiKey: { Issue.record("Local accessed key"); return nil }, consent: { false }, session: session)
+                                              apiKey: { Issue.record("Local accessed key"); return nil }, consent: { _ in false }, locale: spanish, session: session)
         await #expect(throws: OllamaFailure.redirect) { try await cleaner.clean("hola", vocabulary: []) }
         #expect(OllamaStubProtocol.state.withLock { $0.requests.count } == 1)
     }
@@ -119,11 +146,26 @@ struct OllamaBoundaryTests {
         #expect(OllamaStubProtocol.state.withLock { $0.requests.isEmpty })
     }
 
-    @Test func unsafeModelOutputIsRejectedAtClientBoundary() async {
-        let session = session(content: "Hay 13 tareas.")
+    @Test(arguments: [
+        ("necesito treinta y dos unidades", "Necesito 32 unidades."),
+        ("necesito dieciséis unidades", "Necesito 16 unidades."),
+        ("necesito 1 unidad", "Necesito una unidad.")
+    ])
+    func numericFormattingPassesClientBoundary(raw: String, cleaned: String) async throws {
+        let session = session(content: cleaned)
         defer { session.invalidateAndCancel() }
         let cleaner = OllamaTranscriptCleaner(endpoint: { OllamaEndpoint(host: .local, baseURL: OllamaEndpoint.defaultLocalBaseURL, model: "fake") },
-                                              apiKey: { nil }, consent: { false }, session: session)
-        await #expect(throws: OllamaFailure.changedContent) { try await cleaner.clean("hay 12 tareas", vocabulary: []) }
+                                              apiKey: { nil }, consent: { _ in false }, locale: spanish, session: session)
+        #expect(try await cleaner.clean(raw, vocabulary: []) == cleaned)
+    }
+
+    @Test(arguments: [("hay 12 tareas", "Hay 13 tareas."), ("Mide 1,125 metros", "Mide 1125 metros."),
+                      ("Dosis ,5 mg", "Dosis 5 mg")])
+    func unsafeModelOutputIsRejectedAtClientBoundary(raw: String, cleaned: String) async {
+        let session = session(content: cleaned)
+        defer { session.invalidateAndCancel() }
+        let cleaner = OllamaTranscriptCleaner(endpoint: { OllamaEndpoint(host: .local, baseURL: OllamaEndpoint.defaultLocalBaseURL, model: "fake") },
+                                              apiKey: { nil }, consent: { _ in false }, locale: spanish, session: session)
+        await #expect(throws: OllamaFailure.changedContent) { try await cleaner.clean(raw, vocabulary: []) }
     }
 }

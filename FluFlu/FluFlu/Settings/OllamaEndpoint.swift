@@ -36,10 +36,21 @@ nonisolated struct OllamaEndpoint: Equatable, Sendable {
         guard let url = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
               ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               let hostname = url.host, !hostname.isEmpty,
+              url.rangeOfPort == nil || url.port.map({ (1...65535).contains($0) }) == true,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return false }
         return host != .cloud || isCanonicalCloud
     }
     var requiresAPIKey: Bool { host == .cloud && isCanonicalCloud }
+    /// La ruta y el modelo no cambian de destinatario. Los puertos por defecto sí
+    /// identifican el mismo origen, tanto si se escriben como si se omiten.
+    var consentOrigin: String? {
+        guard isValid, requiresConsent, let url = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
+              let scheme = url.scheme?.lowercased(), let encodedHost = url.encodedHost else { return nil }
+        let host = encodedHost.contains("%") ? encodedHost : encodedHost.lowercased()
+        let defaultPort = scheme == "https" ? 443 : 80
+        let port = url.port ?? defaultPort
+        return "\(scheme)://\(host)" + (port == defaultPort ? "" : ":\(port)")
+    }
     /// El texto sale del Mac salvo hacia un Ollama en este mismo equipo. La URL «local» admite
     /// cualquier dirección, así que se mira el host y no la opción elegida.
     var requiresConsent: Bool { !Self.loopbackHosts.contains(baseURL.host()?.lowercased() ?? "") }

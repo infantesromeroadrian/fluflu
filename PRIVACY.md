@@ -1,67 +1,73 @@
 # Privacidad de FluFlu
 
-Última actualización: 19 de octubre de 2026. Se aplica a FluFlu para macOS, tanto a la versión de la
-Mac App Store como a la descarga directa desde GitHub.
+Actualizada el 1 de diciembre de 2026 para la descarga directa 1.0.1 y el nuevo build de la Mac App Store 1.0.0.
 
-FluFlu convierte tu voz en texto y lo pega en la app que estés usando. Esta página explica qué datos
-toca, adónde van y cómo controlarlo.
+## Tu voz y tu texto
 
-## Lo que se queda en tu Mac
+Al iniciar un dictado, FluFlu prepara el micrófono. Espera a que aparezca **Escuchando** antes de hablar.
+El motor de voz de Apple reconoce el audio en este Mac. FluFlu procesa el audio en memoria y no conserva
+grabaciones ni un historial de dictados. Puedes usar el dictado sin una cuenta ni una clave de API.
 
-- **El audio.** Lo reconoce el motor de voz de Apple en el propio Mac y no se guarda.
-- **Tus ajustes**: idioma, micrófono, tecla de dictado y vocabulario.
-- **La clave de Ollama**, en el llavero de macOS. Nunca va a las preferencias ni al registro.
-- **El registro de diagnóstico.** Solo guarda fases, tiempos y número de caracteres, nunca el texto dictado.
+Si activas la recuperación de errores de limpieza, FluFlu conserva temporalmente la transcripción en
+memoria. Puedes reintentar la limpieza, usar el original o descartarlo. Al salir de la app se descarta
+el dictado pendiente. Las copias ya entregadas al portapapeles o pegadas en otra app tienen su propio ciclo de vida.
 
-## Lo que sale de tu Mac, y solo si lo aceptas
+## Limpieza opcional con Ollama
 
-Para pulir el texto (muletillas, puntuación, nombres propios), FluFlu puede enviarlo a
-**Ollama Cloud** (ollama.com) con **tu propia cuenta y tu propia clave**. Se envían, cifrados por HTTPS:
+FluFlu puede enviar el texto reconocido, tu vocabulario, el nombre del modelo y las instrucciones de
+limpieza al servidor que elijas en Ajustes. El audio permanece en el Mac.
 
-- el texto reconocido;
-- tu vocabulario;
-- las instrucciones de limpieza.
+- **Ollama Cloud.** El destinatario es `https://ollama.com`. Tu clave de API autentica la solicitud
+  por HTTPS. La clave vive en el llavero de macOS, en una entrada distinta para cada edición de FluFlu.
+  [Privacidad de Ollama](https://ollama.com/privacy).
+- **Servidor personalizado.** Su operador recibe esos mismos datos de limpieza. FluFlu usa la URL
+  configurada y reserva la clave de Ollama Cloud para la conexión oficial. HTTPS cifra la conexión.
+  Si eliges HTTP, el texto viaja sin cifrado de transporte.
+- **Servidor en este Mac.** Un destino de bucle local como `localhost` puede procesar la petición
+  sin permiso de envío remoto. El tratamiento posterior depende del servidor instalado.
 
-Nunca se envía el audio. Ollama trata esos datos según su política: https://ollama.com/privacy.
-
-FluFlu no envía nada sin tu **consentimiento explícito**. Lo das en la bienvenida o en *Ajustes → Limpieza
-del texto*. Sin él no sale ninguna petición y se pega el texto tal como lo reconoce el Mac. Si en Ajustes apuntas
-a otro servidor de Ollama, también se pide el consentimiento; solo un servidor en este mismo Mac (`localhost`)
-no lo necesita.
-
-## Lo que no hacemos
-
-- No hay servidor propio ni cuentas de FluFlu: el autor no recibe ni ve tu texto, tu audio ni tu clave.
-- No hay analítica, telemetría, publicidad ni rastreo.
-- No se venden ni se comparten datos con nadie.
+Para cada destino remoto, la bienvenida o *Ajustes → Limpieza del texto* muestra el origen que autorizas.
+El permiso cubre el protocolo, el nombre del servidor y el puerto. Un destino nuevo requiere su propio
+consentimiento. Al actualizar desde una versión con permiso genérico, debes confirmar el destino antes del
+siguiente envío. Cada reintento comprueba el permiso vigente. FluFlu rechaza las redirecciones.
 
 ## El portapapeles
 
-Para pegar, FluFlu pone el texto un instante en el portapapeles, **solo en este Mac** (no pasa a tus otros
-dispositivos por el Portapapeles Universal) y marcado para que los gestores de historial no lo guarden. Si
-antes había texto plano, se restaura; el formato y otro contenido (imágenes, ficheros) no se conservan.
+- **Mac App Store.** FluFlu sustituye el contenido del portapapeles por la transcripción. Elige un campo
+  y pulsa **⌘V**. Pegar no borra el texto. Para retirarlo, copia otro contenido.
+- **Descarga directa.** FluFlu pone el texto en el portapapeles y envía el atajo de pegado a la aplicación
+  donde iniciaste el dictado. Intenta restaurar los elementos anteriores, incluidos sus formatos, si el
+  portapapeles sigue siendo suyo. Omite las copias anteriores marcadas como confidenciales o transitorias.
 
-## Permisos que pide
+Ambas ediciones limitan la copia a este Mac para excluirla del Portapapeles Universal. También marcan el
+dictado como confidencial y transitorio para que los gestores de historial que respetan estas indicaciones
+lo omitan. Otras aplicaciones con acceso al portapapeles pueden leer el texto mientras siga allí.
 
-- **Micrófono**, para escucharte mientras dictas.
-- **Teclado**, para detectar la tecla de dictado y pegar el texto:
-  - en la versión de GitHub, *Accesibilidad*;
-  - en la de la Mac App Store, *Monitorización de entrada* (detectar la tecla) y, en el panel *Accesibilidad*,
-    el permiso para pegar. Esta versión no usa las funciones de accesibilidad ni lee otras apps.
+## Permisos y datos locales
 
-Los puedes retirar cuando quieras en *Ajustes del Sistema → Privacidad y seguridad*.
+Ambas ediciones piden acceso al micrófono. La descarga directa también necesita Accesibilidad para su atajo
+y el pegado automático. La tienda registra el atajo en macOS, sin solicitar Monitorización de entrada,
+Accesibilidad ni permiso para enviar pulsaciones de teclado. Puedes retirar permisos en
+*Ajustes del Sistema → Privacidad y seguridad*.
 
-## Cómo retirar el consentimiento o borrar tus datos
+El idioma, micrófono, atajos, vocabulario y destinos consentidos se guardan en tus preferencias.
+El registro local de diagnóstico contiene fases, tiempos, información del dispositivo y recuentos de
+caracteres. FluFlu no incluye el dictado ni la clave en ese registro. No hay cuentas ni servidores de
+FluFlu, analítica, publicidad ni rastreo.
 
-- Desmarca *Enviar el texto dictado a Ollama Cloud* en Ajustes.
-- Borra la clave en Ajustes (deja el campo vacío y guarda) y revócala en https://ollama.com/settings/keys.
-- Desinstalar la app no borra sus datos. Para no dejar rastro:
-  - en *Acceso a Llaveros*, borra la entrada `com.adrianinfantes.FluFlu` (versión de GitHub) o
-    `com.adrianinfantes.FluFlu.AppStore` (versión de la tienda);
-  - en la versión de GitHub, ejecuta `defaults delete com.adrianinfantes.FluFlu` y borra `~/Library/Logs/FluFlu`;
-  - en la versión de la tienda, borra la carpeta `~/Library/Containers/com.adrianinfantes.FluFlu.AppStore`,
-    donde viven sus ajustes y su registro.
+## Retirar el consentimiento y eliminar los datos
+
+- En *Ajustes → Limpieza del texto*, selecciona el destino y desmarca su permiso de envío. Repite esta
+  operación para cada destino cuyo permiso quieras retirar.
+- Para eliminar la clave, selecciona Ollama Cloud, deja vacío el campo de clave y guárdalo.
+  También puedes revocarla en tu cuenta. [Claves de Ollama](https://ollama.com/settings/keys).
+- Para borrar los datos al desinstalar, cierra la app y elimina también la entrada del llavero del canal
+  que usabas. En la descarga directa, el servicio es `com.adrianinfantes.FluFlu`, las preferencias se
+  eliminan con `defaults delete com.adrianinfantes.FluFlu` y los registros están en `~/Library/Logs/FluFlu`.
+  En la tienda, el servicio es `com.adrianinfantes.FluFlu.AppStore` y las preferencias y los registros
+  están en `~/Library/Containers/com.adrianinfantes.FluFlu.AppStore`.
 
 ## Contacto
 
-Dudas o peticiones sobre privacidad: abre un issue en https://github.com/infantesromeroadrian/fluflu/issues.
+Puedes enviar consultas generales sobre privacidad en el repositorio público. Evita adjuntar dictados o claves.
+[Soporte de FluFlu](https://github.com/infantesromeroadrian/fluflu/issues).

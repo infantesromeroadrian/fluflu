@@ -1,22 +1,24 @@
 import AppKit
 
-/// Los tres primeros fallos ocurren antes de publicar ningún evento. Una entrega parcial o
+/// Una entrega parcial o
 /// no confirmable nunca se convierte en reintento automático: ⌘V puede actuar en el key-down.
 nonisolated enum TextInsertionFailure: Error, Equatable {
     case targetUnavailable
     case keyboardDenied
+    case clipboardUnavailable
     case eventCreationFailed
     case deliveryUncertain
 
     var wasNotDispatched: Bool {
         switch self {
-        case .targetUnavailable, .keyboardDenied, .eventCreationFailed: true
+        case .targetUnavailable, .keyboardDenied, .clipboardUnavailable, .eventCreationFailed: true
         case .deliveryUncertain: false
         }
     }
 
     var userMessage: String {
         switch self {
+        case .clipboardUnavailable: "No se pudo escribir en el portapapeles. El dictado sigue pendiente."
         case .targetUnavailable: "La aplicación de destino ya no tiene la identidad original. No se ha pegado; el dictado sigue pendiente."
         case .keyboardDenied: DictationFailure.accessibilityDenied.userMessage
         case .eventCreationFailed: "No se pudo preparar el pegado. No se ha enviado; el dictado sigue pendiente."
@@ -25,6 +27,63 @@ nonisolated enum TextInsertionFailure: Error, Equatable {
     }
 }
 
+/// Cada escritura queda en este Mac, incluida la restauración de una copia anterior.
+@MainActor
+enum DictationClipboard {
+    static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+    static let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+
+    @discardableResult
+    static func copy(_ text: String, on board: NSPasteboard) throws -> Int {
+        let item = NSPasteboardItem()
+        guard item.setString(text, forType: .string),
+              item.setData(Data(), forType: transient),
+              item.setData(Data(), forType: concealed) else { throw TextInsertionFailure.clipboardUnavailable }
+        let count = board.prepareForNewContents(with: .currentHostOnly)
+        guard board.writeObjects([item]), board.changeCount == count else { throw TextInsertionFailure.clipboardUnavailable }
+        return count
+    }
+
+    #if !APP_STORE
+    /// Una copia confidencial o transitoria pertenece a quien controla su caducidad.
+    /// No materializar sus datos ni recrearla después de que su propietario la haya retirado.
+    static func writeTemporarily(_ text: String, on board: NSPasteboard) throws -> @MainActor () -> Void {
+        let originalCount = board.changeCount
+        let items = board.pasteboardItems ?? []
+        let protected = items.contains { $0.types.contains(transient) || $0.types.contains(concealed) }
+        var previous: [NSPasteboardItem] = []
+        if !protected {
+            for source in items {
+                let item = NSPasteboardItem()
+                for type in source.types {
+                    guard let data = source.data(forType: type) else {
+                        // AppKit anuncia esta conversión para algunos elementos con texto y RTF
+                        // aunque el propietario solo proporcione el texto UTF-8.
+                        if type.rawValue == "public.utf16-external-plain-text", source.types.contains(.string) { continue }
+                        throw TextInsertionFailure.clipboardUnavailable
+                    }
+                    guard item.setData(data, forType: type) else { throw TextInsertionFailure.clipboardUnavailable }
+                }
+                previous.append(item)
+            }
+        }
+        guard board.changeCount == originalCount else { throw TextInsertionFailure.clipboardUnavailable }
+        let ownCount = try copy(text, on: board)
+        return {
+            guard board.changeCount == ownCount else { return }
+            board.prepareForNewContents(with: .currentHostOnly)
+            if !previous.isEmpty { board.writeObjects(previous) }
+        }
+    }
+    #endif
+}
+
+#if APP_STORE
+@MainActor
+final class TextInserter {
+    func copy(_ text: String) throws { try DictationClipboard.copy(text, on: .general) }
+}
+#else
 @MainActor
 struct PreparedPasteCommand {
     let keyDown: @MainActor (Int32) -> Void
@@ -49,7 +108,7 @@ struct TextInsertionEffects {
     var identity: @MainActor (Int32) -> InsertionTarget?
     var prepareCommand: @MainActor () throws -> PreparedPasteCommand
     /// Devuelve la restauración, también necesaria si el destino desaparece antes del despacho.
-    var writeTransientText: @MainActor (String) -> (@MainActor () -> Void)
+    var writeTransientText: @MainActor (String) throws -> (@MainActor () -> Void)
     var waitForReceiver: @MainActor () async -> Void
 
     static var live: TextInsertionEffects {
@@ -71,21 +130,7 @@ struct TextInsertionEffects {
                 // en un evento global y no existe fallback hacia la aplicación recién activada.
                 return PreparedPasteCommand(keyDown: { down.postToPid($0) }, keyUp: { up.postToPid($0) })
             },
-            writeTransientText: { text in
-                let pasteboard = NSPasteboard.general
-                let previous = pasteboard.string(forType: .string)
-                pasteboard.prepareForNewContents(with: .currentHostOnly)
-                pasteboard.setString(text, forType: .string)
-                pasteboard.setData(Data(), forType: .init("org.nspasteboard.TransientType"))
-                let changeCount = pasteboard.changeCount
-                return {
-                    // No borrar una copia posterior del usuario, aunque contenga el mismo texto.
-                    if pasteboard.changeCount == changeCount {
-                        pasteboard.clearContents()
-                        if let previous { pasteboard.setString(previous, forType: .string) }
-                    }
-                }
-            },
+            writeTransientText: { try DictationClipboard.writeTemporarily($0, on: .general) },
             waitForReceiver: { try? await Task.sleep(for: TextInserter.restoreDelay) }
         )
     }
@@ -106,9 +151,10 @@ final class TextInserter {
             throw TextInsertionFailure.targetUnavailable
         }
         let command = try effects.prepareCommand()
-        let restore = effects.writeTransientText(text)
+        let restore = try effects.writeTransientText(text)
         defer { restore() }
         try command.send(to: target, identity: effects.identity)
         await effects.waitForReceiver()
     }
 }
+#endif

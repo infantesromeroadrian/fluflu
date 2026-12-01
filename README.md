@@ -1,14 +1,17 @@
 # FluFlu
 
 Dictado push-to-talk nativo para macOS, pensado como sustituto de Wispr Flow sin suscripción.
-Mantienes pulsada una tecla, hablas, la sueltas y el texto limpio aparece en la app activa.
+Mantén pulsado el atajo, espera a ver **Escuchando**, habla y suéltalo. La descarga directa pega el texto
+en la app donde empezaste. La edición de la Mac App Store lo copia en este Mac para que lo pegues con ⌘V.
 
 Licencia [MIT](LICENSE). Versión para Linux (Hyprland): [fluflu-linux](https://github.com/infantesromeroadrian/fluflu-linux).
 
 ## Instalar
 
-Requisitos: macOS 26 o superior en un Mac con Apple Silicon, y una cuenta de [Ollama](https://ollama.com)
-con clave de API para pulir el texto (planes y precios en https://ollama.com/pricing).
+El dictado funciona en macOS 26 o superior sin cuenta ni clave. Para usar la limpieza opcional con
+Ollama Cloud necesitas tu propia cuenta y clave de API. [Planes de Ollama](https://ollama.com/pricing).
+
+Para instalar la descarga directa desde GitHub, sigue estos pasos.
 
 1. Descarga `FluFlu-<versión>.dmg` de la [última versión](https://github.com/infantesromeroadrian/fluflu/releases/latest).
    Opcional: comprueba que `shasum -a 256 FluFlu-<versión>.dmg` coincide con el `.sha256` publicado al lado.
@@ -18,29 +21,29 @@ con clave de API para pulir el texto (planes y precios en https://ollama.com/pri
 4. La ventana de bienvenida te guía por los permisos de **Micrófono** y **Accesibilidad**, la **clave de
    Ollama Cloud** (enlace para crearla en https://ollama.com/settings/keys) y el **consentimiento** para enviar
    el texto a Ollama Cloud. Puedes volver a abrirla desde el menú: *Bienvenida y permisos…*.
-5. En cualquier app: mantén pulsada **Opción derecha**, habla y suéltala. Un toque para dictar sin
+5. En cualquier app: mantén pulsada **Opción derecha**, espera a **Escuchando**, habla y suéltala. Un toque para dictar sin
    sujetar la tecla; otro toque lo termina. Idioma, micrófono, tecla y vocabulario se cambian en *Ajustes…*.
+
+En la Mac App Store el atajo inicial es **⌃⌥Espacio**. Concede acceso al micrófono en la bienvenida.
+Cuando veas **Copiado al portapapeles**, coloca el cursor donde quieras y pulsa **⌘V**.
 
 ## Privacidad
 
-- **El audio no sale del Mac.** Lo reconoce el motor de voz de Apple en el propio equipo y no se guarda.
-- **El texto sale solo si lo aceptas.** Con la limpieza activada y tu consentimiento, FluFlu envía por HTTPS
-  a ollama.com el texto reconocido, tu vocabulario y las instrucciones de limpieza, con tu propia clave. Ollama
-  lo trata según su política de privacidad: https://ollama.com/privacy. Sin consentimiento no sale ninguna
-  petición; por defecto se pega el texto tal como lo reconoce el Mac (con recuperación activada, queda pendiente). Lo mismo si en Ajustes apuntas a otro servidor de
-  Ollama: solo uno en este mismo Mac (`localhost`) no pide consentimiento.
-- **El autor de FluFlu no recibe nada**: no hay servidor propio, analítica ni telemetría.
-- **La clave** se guarda en el llavero de macOS, nunca en las preferencias ni en el registro. Solo la cuenta
-  Cloud seleccionada puede leerla y enviarla al origen HTTPS `ollama.com`, puerto 443, sin credenciales en
-  la URL. Un servidor local o personalizado nunca recibe esa clave. Se rechazan todas las redirecciones:
-  configura la URL final y revisa el consentimiento antes de reintentar.
-- **El portapapeles** se usa un instante para pegar, solo en este Mac (no pasa a tus otros dispositivos por el
-  Portapapeles Universal) y marcado para que los gestores de historial no lo guarden. Si contenía texto plano,
-  se restaura; el formato y otro contenido (una imagen, un fichero) no se conservan.
-- **El registro de diagnóstico** (`~/Library/Logs/FluFlu/FluFlu.log`) guarda fases, tiempos y número de
-  caracteres, no el texto dictado.
-- **Retirar el permiso**: desmarca *Enviar el texto dictado a Ollama Cloud* en Ajustes, borra la clave
-  (deja el campo vacío y guarda) y revócala en https://ollama.com/settings/keys.
+- El motor de voz de Apple reconoce el audio en este Mac. FluFlu mantiene el audio en memoria durante el dictado.
+- Para limpiar con un servidor remoto, acepta el destino indicado en la bienvenida o en *Ajustes → Limpieza del texto*.
+  Cada permiso corresponde al protocolo, servidor y puerto. Si actualizas desde el permiso genérico anterior, tendrás
+  que confirmar el destino. Un servidor en este mismo Mac (por ejemplo `localhost`) funciona sin ese permiso.
+- El servidor autorizado recibe el texto reconocido, el vocabulario que hayas configurado, el modelo y las instrucciones
+  de limpieza. Ollama Cloud usa HTTPS y tu propia clave. Con una URL personalizada eliges el servidor y el
+  transporte. FluFlu rechaza las redirecciones y reserva la clave del llavero para la cuenta oficial en
+  `https://ollama.com`. Sin permiso remoto, el modo automático entrega la transcripción local.
+- El portapapeles se limita al Mac y marca el dictado como contenido transitorio y confidencial. La edición de la tienda
+  sustituye la copia anterior y conserva el texto hasta que otra copia lo sustituye, incluso después de pulsar ⌘V.
+  En la descarga directa, FluFlu intenta restaurar el contenido anterior tras pegar si nadie ha copiado otra cosa.
+  Las copias anteriores marcadas como confidenciales o transitorias se dejan caducar.
+- FluFlu carece de servidor propio, analítica y telemetría. El registro local incluye fases, tiempos, dispositivo y
+  recuento de caracteres. Puedes retirar el consentimiento de cada destino en Ajustes.
+  [Política de privacidad](PRIVACY.md).
 
 ## Desinstalar
 
@@ -56,24 +59,32 @@ con clave de API para pulir el texto (planes y precios en https://ollama.com/pri
 
 ## Cómo funciona
 
-1. **Tecla de dictado** (Opción derecha por defecto, cambiable en Ajustes) con dos gestos: mantener pulsada dicta hasta soltar; un toque deja el dictado fijo con las manos libres y otro toque lo termina. No hay doble pulsación, para no chocar con el doble toque de Opción de otras apps (Claude Desktop). Un tap de CGEvent consume el atajo para que la app activa no lo reciba.
+1. **Tecla de dictado** (Opción derecha en la descarga directa y ⌃⌥Espacio en la tienda, cambiable en Ajustes) con dos gestos: mantener pulsada dicta hasta soltar; un toque deja el dictado fijo con las manos libres y otro toque lo termina. No hay doble pulsación, para no chocar con el doble toque de Opción de otras apps (Claude Desktop). La descarga directa usa un tap de CGEvent. La tienda registra el atajo con `RegisterEventHotKey`.
 2. **Captura** del micrófono con `AVCaptureSession`, que respeta el micrófono elegido en Ajustes (`AVAudioEngine` sigue siempre la entrada por defecto del sistema, y un auricular Bluetooth que se vuelve predeterminado deja los dictados vacíos).
 3. **Transcripción on-device** con `SpeechAnalyzer` + `SpeechTranscriber` de Apple (macOS 26+). El audio no sale del Mac.
 4. **Limpieza opcional** del texto con un modelo de Ollama (Cloud o local): muletillas, puntuación, nombres propios del vocabulario.
-5. **Inserción** en el proceso original vía portapapeles y ⌘V dirigido por PID. Se comprueba su identidad
+5. **Entrega.** En la tienda se copia el resultado y el usuario pulsa ⌘V. La descarga directa lo pega en el proceso original vía portapapeles y ⌘V dirigido por PID. Se comprueba su identidad
    (fecha de arranque y bundle cuando está disponible) antes del despacho; nunca se vuelve a envío global.
-   El portapapeles anterior se restaura. No se garantiza un campo concreto ni confirmación de recepción.
+   La restauración del portapapeles depende de que siga siendo la última copia y del contenido anterior. No se garantiza un campo concreto ni confirmación de recepción.
 
 La salida de Ollama siempre pasa comprobaciones deterministas de cifras (orden y cantidad), negaciones,
 rutas, URLs, identificadores y pérdida importante de texto. Admiten puntuación, mayúsculas en prosa,
-muletillas y vocabulario autorizado; no demuestran equivalencia semántica y pueden rechazar cambios válidos.
+muletillas y vocabulario autorizado. La conversión numérica admite cardinales españoles hasta 99
+(«dieciséis» ↔ «16», «treinta y dos» ↔ «32»), además de «cien» y «mil» aislados y las formas inglesas
+simples ya admitidas. «Un/una» solo equivale a 1 ante «unidad» o dentro de una decena compuesta;
+no se convierten artículos en cifras de forma general. Las magnitudes y combinaciones reconocidas
+fuera de esa gramática, como «dos mil», deben conservar su expresión literal. Se mantienen signos,
+porcentajes, orden y repeticiones. Son comprobaciones acotadas, no un parser de todos los numerales e
+idiomas ni una prueba de equivalencia semántica: todavía pueden rechazar cambios válidos.
 
 En *Ajustes → Limpieza del texto*, **Decidir qué hacer si la limpieza falla** está desactivado por defecto:
-se conserva el comportamiento de pegar el original y avisar. Al activarlo, el original queda solo en memoria
-y el menú ofrece **Reintentar limpieza**, **Pegar original** y **Descartar dictado**. Cada reintento consulta
-el endpoint y consentimiento vigentes. No puede empezar otro dictado hasta resolver el pendiente; cerrar
-la app lo descarta. Si cambia de aplicación, vuelva al destino original antes de pegar desde el menú.
-**Cancelar dictado** interrumpe captura o procesamiento y conserva un original ya reconocido. Una inserción
+la app entrega el original por el canal habitual. Al activarlo, el original queda solo en memoria
+y el panel flotante muestra el motivo concreto y las acciones **Reintentar limpieza**, **Pegar original**
+(**Copiar original** en la tienda) y **Descartar**, también disponibles en el menú. Los botones no activan FluFlu ni cambian el destino.
+Cada reintento consulta el endpoint y consentimiento vigentes. No puede empezar otro dictado hasta
+resolver el pendiente; cerrar la app lo descarta. En la descarga directa, si cambia de aplicación, el panel indica que debe volver
+al destino original antes de reintentar o pegar. Nunca se envía el pendiente a otra aplicación.
+La tienda deja elegir dónde pegar la copia. **Cancelar dictado** interrumpe captura o procesamiento y conserva un original ya reconocido. Una inserción
 iniciada termina su limpieza del portapapeles; si su entrega queda incierta, solo se permite descartar para
 no duplicar el texto.
 
@@ -124,16 +135,16 @@ scripts/release.sh             # release: Developer ID + notarización de la app
 La release necesita en el llavero el certificado *Developer ID Application* del equipo `G2W8J5Z5HS` y un
 perfil de notarización (`xcrun notarytool store-credentials FluFlu-notary --apple-id … --team-id G2W8J5Z5HS`).
 El script pasa los tests, hace archive y export, notariza y grapa la app, crea y firma el `.dmg`, lo notariza,
-lo grapa, lo comprueba con Gatekeeper (`spctl`) y deja el `.dmg` y su `.sha256` en `build/release-<build>/`
-junto a `release.log`. El número de build es la fecha y hora, así que siempre crece.
-Para la Mac App Store hay una variante en sandbox (`AppStore.xcconfig`, condición `APP_STORE`): atajo como hot
-key del sistema (`RegisterEventHotKey`, sin permiso de teclado; ⌃⌥Espacio por defecto porque no admite una
-modificadora sola), pegado con el permiso PostEvent, sin event tap ni Accesibilidad y con bundle propio
-`com.adrianinfantes.FluFlu.AppStore`. `scripts/release-appstore.sh` pasa sus tests, la firma con Apple
-Distribution y el perfil «FluFlu App Store», exporta el `.pkg`, lo comprueba (bundle, entitlements, sin
-Accesibilidad, manifiesto de privacidad, firma del instalador), lo valida con App Store Connect y lo sube.
-`--validate-only` hace todo menos la subida: es la comprobación de Apple para cada cambio, sin gastar un build.
-`--no-upload` se queda en el `.pkg` comprobado en local, sin hablar con Apple.
+lo grapa y monta el DMG definitivo en solo lectura. Comprueba la firma estricta de su app, los tickets
+grapados, Gatekeeper y la suma SHA-256. El DMG, la suma y el registro quedan en
+`~/Library/Caches/FluFlu/releases/release-<build>/`. Puedes fijar `BUILD_NUMBER` y cambiar `RELEASE_ROOT`
+a un directorio absoluto fuera de iCloud. Ejecuta los scripts desde una copia local del código comprobado. La descarga directa usa la versión 1.0.1 del proyecto.
+
+La configuración `AppStore.xcconfig` fija la versión 1.0.0 para el nuevo build de la ficha existente.
+La app de la tienda usa App Sandbox, el atajo registrado del sistema y la copia manual, con el bundle
+`com.adrianinfantes.FluFlu.AppStore`. El script firma con Apple Distribution, exporta el instalador a
+`$RELEASE_ROOT/appstore-<build>/export/` y verifica la identidad, el build, los permisos, las APIs de teclado,
+el manifiesto y las firmas dentro del paquete. Usa `--no-upload` para exportar y verificar localmente.
 
 ```sh
 scripts/release-appstore.sh --validate-only   # tests + archive + .pkg + validación de Apple, sin subir
@@ -203,7 +214,7 @@ Las builds normales y Release conservan su identidad y arranque; no ejecutar tes
 - **ASR local, LLM remoto**: Ollama Cloud no ofrece modelos de transcripción; el motor de Apple
   iguala o supera a Whisper en habla limpia y es gratis. Ollama solo ve texto.
 - **Fuera de la Mac App Store, con Developer ID**: el permiso de Accesibilidad (tap que consume la tecla y ⌘V simulado) está prohibido dentro del App Sandbox; el soporte técnico de Apple indica Developer ID como única vía. Wispr Flow y Superwhisper se distribuyen igual en Mac. Hardened Runtime activo con un único entitlement: `com.apple.security.device.audio-input`.
-- **Consentimiento antes de enviar texto**: la limpieza en Ollama Cloud no hace ninguna petición sin el consentimiento guardado (`cloudConsent`).
+- **Consentimiento por destino**: la limpieza comprueba el origen autorizado en cada petición remota, también en los reintentos.
 - **CGEvent tap en vez de `NSEvent.addGlobalMonitor`**: el monitor solo observa; el tap puede consumir el atajo. Una modificadora sola como tecla de dictado solo se consume con *Reservar la tecla para FluFlu* activado (lo está por defecto), para que su doble toque no dispare también atajos de otras apps.
 - **Prompt versionado** (`cleanup-v1`): un cambio de prompt exige subir la versión para poder atribuir regresiones.
 
@@ -213,4 +224,3 @@ Las builds normales y Release conservan su identidad y arranque; no ejecutar tes
 - Inserción por Accessibility (`AXUIElement`) para no tocar el portapapeles.
 - Historial de dictados y atajo para repetir el último.
 - Actualizaciones automáticas (Sparkle) e interfaz en inglés.
-- Conservar en el portapapeles también contenido que no sea texto.

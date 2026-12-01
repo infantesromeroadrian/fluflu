@@ -6,7 +6,7 @@
 #   scripts/release.sh            release completa (exige el certificado Developer ID y el perfil de notarización)
 #   scripts/release.sh --dry-run  mismo recorrido con la firma de desarrollo y sin notarizar
 #
-# Variables: NOTARY_PROFILE (perfil de `notarytool store-credentials`, por defecto FluFlu-notary),
+# Variables: RELEASE_ROOT (directorio de salida fuera de iCloud), NOTARY_PROFILE (perfil de notarización),
 # BUILD_NUMBER (por defecto, fecha y hora: siempre creciente), SKIP_TESTS=1 para no pasar los tests,
 # DEVELOPER_ID (SHA-1 o nombre completo del certificado) si hay más de uno, por ejemplo durante una renovación.
 # -E: sin ella, el trap de ERR no salta dentro de funciones y un fallo al notarizar cortaba sin mensaje.
@@ -16,14 +16,19 @@ TEAM_ID="G2W8J5Z5HS"
 SCHEME="FluFlu"
 NOTARY_PROFILE="${NOTARY_PROFILE:-FluFlu-notary}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
-DRY_RUN=0
-[[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
+case "$#:${1:-}" in
+    0:) DRY_RUN=0 ;;
+    1:--dry-run) DRY_RUN=1 ;;
+    *) echo "Uso: $0 [--dry-run]" >&2; exit 2 ;;
+esac
+[[ "$BUILD_NUMBER" =~ ^[0-9]+([.][0-9]+){0,2}$ ]] || { echo "BUILD_NUMBER debe ser numérico." >&2; exit 2; }
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD_DIR="$PROJECT_DIR/build/release-$BUILD_NUMBER"
+RELEASE_ROOT="${RELEASE_ROOT:-$HOME/Library/Caches/FluFlu/releases}"
+[[ "$RELEASE_ROOT" == /* ]] || { echo "RELEASE_ROOT debe ser una ruta absoluta fuera de iCloud." >&2; exit 2; }
+BUILD_DIR="$RELEASE_ROOT/release-$BUILD_NUMBER"
 ARCHIVE="$BUILD_DIR/FluFlu.xcarchive"
 EXPORT_DIR="$BUILD_DIR/export"
-APP="$EXPORT_DIR/FluFlu.app"
 LOG="$BUILD_DIR/release.log"
 mkdir -p "$BUILD_DIR"
 exec > >(tee -a "$LOG") 2>&1
@@ -61,12 +66,14 @@ if [[ "${SKIP_TESTS:-0}" != "1" ]]; then
     # Identidad aislada para no redirigir el inicio de la app instalada al host de pruebas.
     xcodebuild test -project "$PROJECT_DIR/FluFlu.xcodeproj" -scheme "$SCHEME" \
         -destination 'platform=macOS,arch=arm64' -only-testing:FluFluTests \
+        -derivedDataPath "$BUILD_DIR/DerivedData-tests" \
         PRODUCT_BUNDLE_IDENTIFIER=com.adrianinfantes.FluFlu.Validation.Direct -quiet
 fi
 
 step "Archive (build $BUILD_NUMBER)"
 xcodebuild archive -project "$PROJECT_DIR/FluFlu.xcodeproj" -scheme "$SCHEME" -configuration Release \
     -destination 'generic/platform=macOS' -archivePath "$ARCHIVE" \
+    -derivedDataPath "$BUILD_DIR/DerivedData" \
     CURRENT_PROJECT_VERSION="$BUILD_NUMBER" CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="$TEAM_ID" \
     CODE_SIGN_IDENTITY="$SIGN_IDENTITY" OTHER_CODE_SIGN_FLAGS="--timestamp" -quiet
 
@@ -86,7 +93,17 @@ PLIST
 xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath "$EXPORT_DIR" \
     -exportOptionsPlist "$BUILD_DIR/ExportOptions.plist" -quiet
 
-VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+# FinderInfo y resource forks de la carpeta sincronizada invalidaban la firma en el
+# DMG publicado. Descartarlos al copiar a staging, antes de grapar el ticket de Apple.
+STAGING="$(mktemp -d "$BUILD_DIR/dmg-stage.XXXXXX")"
+APP="$STAGING/FluFlu.app"
+ditto --norsrc --noextattr --noqtn "$EXPORT_DIR/FluFlu.app" "$APP"
+INFO="$APP/Contents/Info.plist"
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO")"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO")" == com.adrianinfantes.FluFlu ]] || fail "bundle ID inesperado"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$INFO")" == "$BUILD_NUMBER" ]] || fail "build exportado inesperado"
+ARCHIVED_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "$ARCHIVE/Info.plist")"
+[[ "$VERSION" == "$ARCHIVED_VERSION" ]] || fail "la versión exportada difiere del archive"
 DMG="$BUILD_DIR/FluFlu-$VERSION.dmg"
 
 step "Verificando la firma de la app"
@@ -124,11 +141,6 @@ if (( ! DRY_RUN )); then
 fi
 
 step "Creando el .dmg"
-STAGING="$BUILD_DIR/dmg"
-# Dos ejecuciones en el mismo minuto comparten carpeta: sin limpiar, `ln -s` fallaba porque el enlace existía.
-rm -rf "$STAGING"
-mkdir -p "$STAGING"
-ditto "$APP" "$STAGING/FluFlu.app"
 ln -s /Applications "$STAGING/Aplicaciones"
 hdiutil create -volname "FluFlu" -srcfolder "$STAGING" -ov -format UDZO "$DMG" >/dev/null
 codesign --sign "$SIGN_IDENTITY" --timestamp "$DMG"
@@ -138,14 +150,27 @@ if (( ! DRY_RUN )); then
     notarize "$DMG"
     xcrun stapler staple "$DMG"
     xcrun stapler validate "$DMG"
-
-    step "Gatekeeper"
-    spctl -a -vvv -t exec "$APP"
-    spctl -a -vvv -t open --context context:primary-signature "$DMG"
 fi
 
-step "Listo"
+step "Verificando el .dmg definitivo y la app montada en solo lectura"
+codesign --verify --strict --verbose=2 "$DMG"
+MOUNT="$(mktemp -d "$BUILD_DIR/mounted.XXXXXX")"
+hdiutil attach -readonly -nobrowse -mountpoint "$MOUNT" "$DMG" >/dev/null
+trap 'hdiutil detach "$MOUNT" >/dev/null' EXIT
+MOUNTED_APP="$MOUNT/FluFlu.app"
+codesign --verify --deep --strict --verbose=2 "$MOUNTED_APP"
+cmp "$MOUNTED_APP/Contents/Info.plist" "$INFO"
+if (( ! DRY_RUN )); then
+    xcrun stapler validate "$MOUNTED_APP"
+    spctl -a -vvv -t exec "$MOUNTED_APP"
+    spctl -a -vvv -t open --context context:primary-signature "$DMG"
+fi
+hdiutil detach "$MOUNT" >/dev/null
+trap - EXIT
+rmdir "$MOUNT"
 # Solo el nombre del fichero, para que `shasum -c` funcione tras descargarlo junto al .dmg.
 (cd "$BUILD_DIR" && shasum -a 256 "$(basename "$DMG")") | tee "$DMG.sha256"
+(cd "$BUILD_DIR" && shasum -a 256 -c "$(basename "$DMG").sha256")
+step "Listo"
 echo "Versión $VERSION (build $BUILD_NUMBER)$( (( DRY_RUN )) && echo ', ensayo sin notarizar')"
 echo "$DMG"

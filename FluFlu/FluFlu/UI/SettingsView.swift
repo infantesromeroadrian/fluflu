@@ -22,7 +22,7 @@ struct SettingsView: View {
                     Toggle("Reservar la tecla para FluFlu (otras apps no la verán)", isOn: $settings.reservesDictationKey)
                         .onChange(of: settings.reservesDictationKey) { controller.applyShortcutChange() }
                 } else {
-                    Text("La tecla de dictado también llega a la app activa: elige una que no use otra app.")
+                    Text("macOS registra esta combinación para FluFlu. Elige un atajo disponible.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -57,6 +57,9 @@ struct SettingsView: View {
                 } else if let launchAtLoginMessage {
                     Text(launchAtLoginMessage).font(.caption).foregroundStyle(.red)
                 }
+                #if APP_STORE
+                LabeledContent("Entrega del dictado", value: "Copiar en este Mac y pegar con ⌘V")
+                #else
                 LabeledContent(KeyboardAccess.title) {
                     if controller.hasKeyboardAccess {
                         Label("Concedido", systemImage: "checkmark.circle").foregroundStyle(.green)
@@ -64,12 +67,13 @@ struct SettingsView: View {
                         Button("Solicitar…") { controller.requestKeyboardAccess() }
                     }
                 }
+                #endif
             }
 
             Section("Limpieza del texto") {
                 Toggle("Pulir el dictado con un modelo de lenguaje", isOn: $settings.cleanupEnabled)
                 Toggle("Decidir qué hacer si la limpieza falla", isOn: $settings.recoverFailedCleanup)
-                Text("Desactivado: pega el original y avisa si falla. Activado: conserva el texto solo en memoria; el menú permite reintentar, pegar original o descartar. Cerrar la app descarta el pendiente.")
+                Text("Si se desactiva, FluFlu entrega el original. Si se activa, el original se conserva en memoria hasta que elijas Reintentar limpieza, \(DictationRecoveryAction.pasteOriginal.rawValue) o Descartar. Al cerrar la app se pierde el dictado pendiente.")
                     .font(.caption).foregroundStyle(.secondary)
                 if CleanupEngine.offered.count > 1 {
                     Picker("Motor", selection: $settings.cleanupEngine) {
@@ -122,11 +126,11 @@ struct SettingsView: View {
             }
         }
         TextField("Modelo", text: $settings.ollamaModel)
-        if settings.ollamaEndpoint?.requiresConsent == true {
-            Toggle(settings.ollamaHost == .cloud ? "Enviar el texto dictado a Ollama Cloud para limpiarlo"
-                                                 : "Enviar el texto dictado a ese servidor para limpiarlo",
-                   isOn: $settings.cloudConsent)
-            Text("Sale el texto reconocido y tu vocabulario, nunca el audio. Sin este permiso, el modo automático pega el original. Si activas Decidir qué hacer si la limpieza falla, queda pendiente hasta que elijas reintentar, pegar original o descartar en el menú.")
+        if let endpoint = settings.ollamaEndpoint, let origin = endpoint.consentOrigin {
+            Toggle("Enviar el texto dictado a \(origin) para limpiarlo", isOn: Binding(
+                get: { settings.hasConsent(for: endpoint) },
+                set: { settings.setConsent($0, for: endpoint) }))
+            Text("Sale el texto reconocido y tu vocabulario, nunca el audio. Sin este permiso, el modo automático entrega el original. Si activas la recuperación, el dictado queda pendiente hasta que elijas reintentar, usar el original o descartar en el menú.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

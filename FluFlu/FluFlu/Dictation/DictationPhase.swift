@@ -6,24 +6,19 @@ nonisolated enum DictationFailure: Error, Equatable, Sendable {
     case speechUnavailable
     case speechAssetsMissing
     case accessibilityDenied
+    case releasedBeforeCapture
     case audioEngine
     case transcription
     case cleanup(String)
     case insertion
-
-    #if APP_STORE
-    /// El tap ya escucha cuando sale este aviso: lo que falta es el permiso de pegar, que macOS lista en Accesibilidad.
-    private static let keyboardDeniedMessage = "Falta el permiso para pegar: Ajustes del Sistema → Privacidad y seguridad → Accesibilidad → activa FluFlu."
-    #else
-    private static let keyboardDeniedMessage = "Sin permiso de Accesibilidad: no puedo pegar el texto ni leer la tecla."
-    #endif
 
     var userMessage: String {
         switch self {
         case .microphoneDenied: "Sin permiso de micrófono. Actívalo en Privacidad y seguridad."
         case .speechUnavailable: "El reconocimiento de voz de Apple no está disponible en este Mac."
         case .speechAssetsMissing: "Falta descargar el modelo de voz para el idioma elegido."
-        case .accessibilityDenied: Self.keyboardDeniedMessage
+        case .accessibilityDenied: "Sin permiso de Accesibilidad: no puedo pegar el texto ni leer la tecla."
+        case .releasedBeforeCapture: "No se ha reconocido audio. Mantén pulsada la tecla hasta ver Escuchando antes de hablar."
         case .audioEngine: "No se pudo iniciar la captura de audio."
         case .transcription: "La transcripción falló."
         case .cleanup(let reason): "La limpieza falló: \(reason)"
@@ -38,6 +33,7 @@ nonisolated enum DictationFailure: Error, Equatable, Sendable {
         case .speechUnavailable: "speechUnavailable"
         case .speechAssetsMissing: "speechAssetsMissing"
         case .accessibilityDenied: "accessibilityDenied"
+        case .releasedBeforeCapture: "releasedBeforeCapture"
         case .audioEngine: "audioEngine"
         case .transcription: "transcription"
         case .cleanup: "cleanup"
@@ -49,6 +45,7 @@ nonisolated enum DictationFailure: Error, Equatable, Sendable {
 /// Ciclo de vida de un dictado. `rawTranscript` conserva lo transcrito hasta el momento para la HUD.
 nonisolated enum DictationPhase: Equatable, Sendable {
     case idle
+    case preparing(locked: Bool = false)
     case recording(partial: String, locked: Bool = false)
     case transcribing
     case cleaning(raw: String)
@@ -62,7 +59,7 @@ nonisolated enum DictationPhase: Equatable, Sendable {
         switch self {
         case .idle: "mic"
         case .recording: "waveform"
-        case .transcribing, .cleaning, .inserting: "ellipsis.circle"
+        case .preparing, .transcribing, .cleaning, .inserting: "ellipsis.circle"
         case .failed: "mic.slash"
         case .recovery: "exclamationmark.bubble"
         }
@@ -72,6 +69,8 @@ nonisolated enum DictationPhase: Equatable, Sendable {
         switch self {
         case .idle:
             return "Listo"
+        case .preparing:
+            return "Preparando el micrófono…"
         case .recording(let partial, let locked):
             if !partial.isEmpty { return partial }
             return locked ? "Escuchando (manos libres). Pulsa la tecla para terminar." : "Escuchando…"
@@ -80,7 +79,11 @@ nonisolated enum DictationPhase: Equatable, Sendable {
         case .cleaning:
             return "Limpiando el texto…"
         case .inserting:
-            return "Insertando…"
+            #if APP_STORE
+            return "Copiando al portapapeles…"
+            #else
+            return "Enviando el pegado…"
+            #endif
         case .recovery(let reason):
             return "Dictado pendiente: \(reason)"
         case .failed(let failure):
@@ -93,6 +96,7 @@ nonisolated enum DictationPhase: Equatable, Sendable {
     var logSummary: String {
         switch self {
         case .idle: "idle"
+        case .preparing: "preparing"
         case .recording(let partial, let locked): "recording(chars: \(partial.count), locked: \(locked))"
         case .transcribing: "transcribing"
         case .cleaning(let raw): "cleaning(chars: \(raw.count))"
@@ -113,6 +117,7 @@ nonisolated enum DictationPhase: Equatable, Sendable {
 /// Eventos que mueven la fase. La reducción es pura para poder probar la precedencia sin audio ni red.
 nonisolated enum DictationEvent: Equatable, Sendable {
     case keyPressed
+    case captureStarted
     case stopRequested
     case cancelled
     case partialTranscript(String)
@@ -129,14 +134,18 @@ nonisolated enum DictationReducer {
     static func reduce(_ phase: DictationPhase, _ event: DictationEvent) -> DictationPhase {
         switch (phase, event) {
         case (.idle, .keyPressed), (.failed, .keyPressed):
-            return .recording(partial: "")
+            return .preparing()
+        case (.preparing(let locked), .captureStarted):
+            return .recording(partial: "", locked: locked)
+        case (.preparing, .locked):
+            return .preparing(locked: true)
         case (.recording(_, let locked), .partialTranscript(let text)):
             return .recording(partial: text, locked: locked)
         case (.recording(let partial, _), .locked):
             return .recording(partial: partial, locked: true)
-        case (.recording, .stopRequested):
+        case (.preparing, .stopRequested), (.recording, .stopRequested):
             return .transcribing
-        case (.recording, .cancelled), (.transcribing, .cancelled), (.cleaning, .cancelled):
+        case (.preparing, .cancelled), (.recording, .cancelled), (.transcribing, .cancelled), (.cleaning, .cancelled):
             return .idle
         case (.transcribing, .transcriptReady(let raw)):
             return raw.isEmpty ? .idle : .cleaning(raw: raw)

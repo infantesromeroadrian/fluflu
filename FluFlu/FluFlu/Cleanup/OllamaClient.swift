@@ -14,7 +14,7 @@ nonisolated enum OllamaFailure: CleanupError, Equatable {
     var reason: String {
         switch self {
         case .missingAPIKey: "falta la clave de Ollama Cloud (Ajustes)"
-        case .consentMissing: "no has aceptado enviar el texto a Ollama Cloud (Ajustes)"
+        case .consentMissing: "falta autorizar el envío de texto al servidor seleccionado en Ajustes"
         case .invalidEndpoint: "la URL del servidor no es válida"
         case .httpStatus(let code): "el servidor respondió HTTP \(code)"
         case .invalidResponse: "respuesta con formato inesperado"
@@ -82,20 +82,22 @@ final class OllamaTranscriptCleaner: TranscriptCleaner {
 
     private let endpointProvider: @MainActor () -> OllamaEndpoint?
     private let apiKeyProvider: @MainActor () -> String?
-    private let consentProvider: @MainActor () -> Bool
+    private let consentProvider: @MainActor (OllamaEndpoint) -> Bool
+    private let locale: Locale
     private let session: URLSession
 
     init(endpoint: @escaping @MainActor () -> OllamaEndpoint?, apiKey: @escaping @MainActor () -> String?,
-         consent: @escaping @MainActor () -> Bool, session: URLSession = .shared) {
+         consent: @escaping @MainActor (OllamaEndpoint) -> Bool, locale: Locale, session: URLSession = .shared) {
         self.endpointProvider = endpoint
         self.apiKeyProvider = apiKey
         self.consentProvider = consent
+        self.locale = locale
         self.session = session
     }
 
     func clean(_ rawTranscript: String, vocabulary: [String]) async throws -> String {
         guard let endpoint = endpointProvider(), endpoint.isValid else { throw OllamaFailure.invalidEndpoint }
-        if endpoint.requiresConsent && !consentProvider() { throw OllamaFailure.consentMissing }
+        if endpoint.requiresConsent && !consentProvider(endpoint) { throw OllamaFailure.consentMissing }
         let apiKey = endpoint.requiresAPIKey ? (apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") : ""
         if endpoint.requiresAPIKey && apiKey.isEmpty { throw OllamaFailure.missingAPIKey }
 
@@ -118,7 +120,7 @@ final class OllamaTranscriptCleaner: TranscriptCleaner {
         guard (200..<300).contains(http.statusCode) else { throw OllamaFailure.httpStatus(http.statusCode) }
         guard let decoded = try? JSONDecoder().decode(OllamaChatResponse.self, from: data) else { throw OllamaFailure.invalidResponse }
         let cleaned = try OllamaResponseParser.cleanedText(from: decoded.message.content)
-        guard CleanupGuard.preservesProtectedContent(cleaned: cleaned, raw: rawTranscript, vocabulary: vocabulary) else {
+        guard CleanupGuard.preservesProtectedContent(cleaned: cleaned, raw: rawTranscript, vocabulary: vocabulary, locale: locale) else {
             throw OllamaFailure.changedContent
         }
         return cleaned

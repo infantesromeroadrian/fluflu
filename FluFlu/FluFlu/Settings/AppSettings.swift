@@ -16,7 +16,8 @@ final class AppSettings {
         static let vocabulary = "vocabulary"
         static let inputDeviceUID = "inputDeviceUID"
         static let onboardingCompleted = "onboardingCompleted"
-        static let cloudConsent = "cloudConsent"
+        static let legacyCloudConsent = "cloudConsent"
+        static let consentedOrigins = "consentedOrigins"
         static let recoverFailedCleanup = "recoverFailedCleanup"
         static let muteOutputDuringDictation = "muteOutputDuringDictation"
     }
@@ -46,9 +47,19 @@ final class AppSettings {
     var inputDeviceUID: String { didSet { defaults.set(inputDeviceUID, forKey: Key.inputDeviceUID) } }
     /// La bienvenida del primer arranque se cerró con «Empezar a dictar».
     var onboardingCompleted: Bool { didSet { defaults.set(onboardingCompleted, forKey: Key.onboardingCompleted) } }
-    /// Consentimiento explícito para enviar el texto dictado fuera del Mac (Ollama Cloud u otro servidor).
-    /// Sin él, ninguna petición sale del equipo.
-    var cloudConsent: Bool { didSet { defaults.set(cloudConsent, forKey: Key.cloudConsent) } }
+    private var consentedOrigins: Set<String> {
+        didSet { defaults.set(consentedOrigins.sorted(), forKey: Key.consentedOrigins) }
+    }
+
+    func hasConsent(for endpoint: OllamaEndpoint) -> Bool {
+        guard let origin = endpoint.consentOrigin else { return false }
+        return consentedOrigins.contains(origin)
+    }
+
+    func setConsent(_ granted: Bool, for endpoint: OllamaEndpoint) {
+        guard let origin = endpoint.consentOrigin else { return }
+        if granted { consentedOrigins.insert(origin) } else { consentedOrigins.remove(origin) }
+    }
 
     /// Mantener el original en memoria para decidir qué hacer si la limpieza falla.
     var recoverFailedCleanup: Bool { didSet { defaults.set(recoverFailedCleanup, forKey: Key.recoverFailedCleanup) } }
@@ -76,7 +87,9 @@ final class AppSettings {
         vocabulary = defaults.string(forKey: Key.vocabulary) ?? ""
         inputDeviceUID = defaults.string(forKey: Key.inputDeviceUID) ?? ""
         onboardingCompleted = defaults.bool(forKey: Key.onboardingCompleted)
-        cloudConsent = defaults.bool(forKey: Key.cloudConsent)
+        consentedOrigins = Set(defaults.stringArray(forKey: Key.consentedOrigins) ?? [])
+        // El permiso antiguo no registraba quién lo recibió; ni siquiera la URL actual lo acredita.
+        defaults.removeObject(forKey: Key.legacyCloudConsent)
         recoverFailedCleanup = defaults.bool(forKey: Key.recoverFailedCleanup)
         muteOutputDuringDictation = defaults.bool(forKey: Key.muteOutputDuringDictation)
     }
@@ -95,7 +108,7 @@ final class AppSettings {
         case .cloud:
             return OllamaEndpoint(host: .cloud, baseURL: OllamaEndpoint.cloudBaseURL, model: ollamaModel)
         case .local:
-            guard let url = URL(string: ollamaLocalURL), let scheme = url.scheme, ["http", "https"].contains(scheme), url.host() != nil else { return nil }
+            guard let url = URL(string: ollamaLocalURL) else { return nil }
             let endpoint = OllamaEndpoint(host: .local, baseURL: url, model: ollamaModel)
             return endpoint.isValid ? endpoint : nil
         }

@@ -1,7 +1,8 @@
-import Foundation
+import AppKit
 import Testing
 @testable import FluFlu
 
+#if !APP_STORE
 /// Todo el borde de entrega está en memoria: no crea CGEvents ni consulta el portapapeles del Mac.
 @MainActor
 final class FakeTextInsertion {
@@ -126,4 +127,61 @@ struct TextInserterTests {
         #expect(f.writes == 0)
         #expect(f.posts.isEmpty)
     }
+}
+#endif
+
+@MainActor
+struct DictationClipboardTests {
+    @Test func copyKeepsTextAndPrivacyMarkersOnANamedClipboard() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let count = try DictationClipboard.copy("dictado de prueba", on: board)
+        #expect(board.changeCount == count)
+        #expect(board.string(forType: .string) == "dictado de prueba")
+        #expect(board.types?.contains(DictationClipboard.transient) == true)
+        #expect(board.types?.contains(DictationClipboard.concealed) == true)
+    }
+
+    #if !APP_STORE
+    @Test func restorationKeepsAllOriginalItemsAndRepresentations() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let first = NSPasteboardItem()
+        let second = NSPasteboardItem()
+        let rich = Data([1, 2, 3])
+        first.setString("uno", forType: .string)
+        first.setData(rich, forType: .rtf)
+        second.setString("dos", forType: .string)
+        board.writeObjects([first, second])
+        let restore = try DictationClipboard.writeTemporarily("dictado", on: board)
+        #expect(board.string(forType: .string) == "dictado")
+        restore()
+        #expect(board.pasteboardItems?.map { $0.string(forType: .string) } == ["uno", "dos"])
+        #expect(board.pasteboardItems?.first?.data(forType: .rtf) == rich)
+    }
+
+    @Test(arguments: ["org.nspasteboard.TransientType", "org.nspasteboard.ConcealedType"])
+    func previousProtectedClipboardIsNeverRepublished(marker: String) throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let protected = NSPasteboardItem()
+        protected.setString("fixture temporal", forType: .string)
+        protected.setData(Data(), forType: .init(marker))
+        board.writeObjects([protected])
+        let restore = try DictationClipboard.writeTemporarily("dictado", on: board)
+        restore()
+        #expect(board.string(forType: .string) == nil)
+    }
+
+    @Test func newerClipboardOwnerWinsEvenWithIdenticalText() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("anterior", forType: .string)
+        let restore = try DictationClipboard.writeTemporarily("igual", on: board)
+        board.clearContents()
+        board.setString("igual", forType: .string)
+        restore()
+        #expect(board.string(forType: .string) == "igual")
+    }
+    #endif
 }
